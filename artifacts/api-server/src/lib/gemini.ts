@@ -56,7 +56,7 @@ export function getGeminiFailure(error: unknown): {
       status: 502,
       errorCode: "gemini_request_rejected",
       message:
-        "Google rejected this scan request. Try another JPEG, PNG, or WebP image, or use manual entry.",
+        "Google rejected this AI request. Pantri could not process it; retry or continue with manual entry.",
     };
   }
   return {

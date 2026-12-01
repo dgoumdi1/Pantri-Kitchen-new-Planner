@@ -409,6 +409,25 @@ export interface VoiceIngredientInput {
   transcript: string;
 }
 
+export type VoiceIngredientAudioInputMimeType = typeof VoiceIngredientAudioInputMimeType[keyof typeof VoiceIngredientAudioInputMimeType];
+
+
+export const VoiceIngredientAudioInputMimeType = {
+  'audio/webm': 'audio/webm',
+  'audio/mp4': 'audio/mp4',
+  'audio/ogg': 'audio/ogg',
+  'audio/wav': 'audio/wav',
+} as const;
+
+export interface VoiceIngredientAudioInput {
+  /**
+     * @minLength 100
+     * @maxLength 7000000
+     */
+  audioBase64: string;
+  mimeType: VoiceIngredientAudioInputMimeType;
+}
+
 export type VoiceIngredientSuggestionCategory = typeof VoiceIngredientSuggestionCategory[keyof typeof VoiceIngredientSuggestionCategory];
 
 

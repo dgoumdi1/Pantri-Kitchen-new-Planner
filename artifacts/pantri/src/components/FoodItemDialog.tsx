@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Square, X } from 'lucide-react';
-import { useInterpretVoiceIngredients, type VoiceIngredientSuggestion } from '@workspace/api-client-react';
+import { Mic, Pause, Play, Square, X } from 'lucide-react';
+import { useInterpretVoiceIngredientAudio, useInterpretVoiceIngredients, type VoiceIngredientSuggestion } from '@workspace/api-client-react';
 import type { FoodCategory, FoodItem, Location } from '../lib/types';
 
 type Props = { item?: FoodItem; onClose: () => void; onSave: (item: Omit<FoodItem, 'id'>) => void; onSaveMany?: (items: Omit<FoodItem, 'id'>[]) => void };
@@ -37,81 +37,179 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
     expirationDate: item?.expirationDate ?? '',
   });
   const [error, setError] = useState('');
-  const [voiceSupported] = useState(() => Boolean(window.SpeechRecognition || window.webkitSpeechRecognition));
-  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'listening' | 'stopped'>('idle');
+  const [voiceSupported] = useState(() => Boolean(
+    window.SpeechRecognition ||
+    window.webkitSpeechRecognition ||
+    (typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof window.MediaRecorder !== 'undefined'),
+  ));
+  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'requesting' | 'listening' | 'stopped'>('idle');
   const [transcript, setTranscript] = useState('');
   const [voiceError, setVoiceError] = useState('');
   const [suggestions, setSuggestions] = useState<(VoiceIngredientSuggestion & { id: string })[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [voiceSaving, setVoiceSaving] = useState(false);
+  const [audioRecording, setAudioRecording] = useState<Blob | null>(null);
+  const [recordingDurationSeconds, setRecordingDurationSeconds] = useState(0);
+  const [playbackSeconds, setPlaybackSeconds] = useState(0);
+  const [audioIsPlaying, setAudioIsPlaying] = useState(false);
+  const [audioUrl, setAudioUrl] = useState('');
+  const audioPlayerRef = useRef<HTMLAudioElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const transcriptRef = useRef('');
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingStartedAtRef = useRef<number | null>(null);
+  const discardedRecordersRef = useRef(new WeakSet<MediaRecorder>());
   const interpretVoice = useInterpretVoiceIngredients();
+  const interpretVoiceAudio = useInterpretVoiceIngredientAudio();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') closeAndStop(); };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      stopRecognition(false);
+      stopRecognition(false, true);
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
     };
-  }, [onClose]);
+  }, [onClose, audioUrl]);
 
-  const stopRecognition = (updateStatus = true) => {
+  const stopRecognition = (updateStatus = true, discardRecording = false) => {
     if (recognitionRef.current) {
       try { recognitionRef.current.stop(); } catch {}
       recognitionRef.current = null;
     }
+    const recorder = recorderRef.current;
+    if (recorder && discardRecording) discardedRecordersRef.current.add(recorder);
+    if (recorder?.state === 'recording') {
+      recorder.stop();
+    } else {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
     if (updateStatus) setVoiceStatus('stopped');
   };
-  const closeAndStop = () => { stopRecognition(false); onClose(); };
+  const closeAndStop = () => { stopRecognition(false, true); onClose(); };
 
-  const startRecognition = () => {
-    if (!voiceSupported) return;
-    const Constructor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-    if (!Constructor) return;
+  const startRecognition = async () => {
+    if (!voiceSupported || voiceStatus === 'requesting' || voiceStatus === 'listening') return;
     setVoiceError('');
     setSuggestions([]);
     setConfirmed(false);
-    const recognition = new Constructor();
-    recognition.continuous = false;
-    recognition.interimResults = true;
-    recognition.lang = navigator.language || 'en-US';
-    recognition.onresult = (event) => {
-      let next = '';
-      for (let index = 0; index < event.results.length; index += 1) {
-        next += event.results[index][0].transcript;
-      }
-      transcriptRef.current = next.trim();
-      setTranscript(transcriptRef.current);
-    };
-    recognition.onerror = (event) => {
-      const messages: Record<string, string> = {
-        'not-allowed': 'Microphone permission was denied. Allow microphone access or enter the items manually.',
-        'service-not-allowed': 'Speech recognition is unavailable in this browser session. Enter items manually.',
-        'no-speech': 'No speech was detected. Try again or use manual entry.',
-        'audio-capture': 'A microphone could not be found or accessed. Check your microphone and try again.',
-        'network': 'The browser speech-recognition provider could not be reached. It may be unavailable in this environment or network. Try again or use manual entry.',
-        'aborted': 'Listening was stopped.',
-      };
-      setVoiceError(messages[event.error] ?? 'Speech recognition failed. Enter the items manually.');
-      setVoiceStatus('idle');
-      recognitionRef.current = null;
-    };
-    recognition.onend = () => {
-      if (recognitionRef.current === recognition) {
-        setVoiceStatus('stopped');
-        recognitionRef.current = null;
-      }
-    };
-    recognitionRef.current = recognition;
+    setVoiceStatus('requesting');
+    setAudioRecording(null);
+    setRecordingDurationSeconds(0);
+    setPlaybackSeconds(0);
+    setAudioIsPlaying(false);
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    setAudioUrl('');
     setTranscript('');
     transcriptRef.current = '';
-    setVoiceStatus('listening');
-    try { recognition.start(); } catch {
+
+    if (navigator.mediaDevices?.getUserMedia && typeof window.MediaRecorder !== 'undefined') {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        streamRef.current = stream;
+        audioChunksRef.current = [];
+        const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg', 'audio/wav'];
+        const mimeType = preferredTypes.find((type) => MediaRecorder.isTypeSupported(type));
+        const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        recorderRef.current = recorder;
+        recorder.ondataavailable = (event) => {
+          if (event.data.size > 0) audioChunksRef.current.push(event.data);
+        };
+        recorder.onstop = () => {
+          const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+          audioChunksRef.current = [];
+          const startedAt = recordingStartedAtRef.current;
+          recordingStartedAtRef.current = null;
+          if (startedAt !== null) {
+            setRecordingDurationSeconds(Math.max(1, Math.ceil((performance.now() - startedAt) / 1000)));
+          }
+          recorderRef.current = null;
+          stream.getTracks().forEach((track) => track.stop());
+          if (streamRef.current === stream) streamRef.current = null;
+          if (discardedRecordersRef.current.has(recorder)) return;
+          if (blob.size > 5 * 1024 * 1024) {
+            setVoiceError('The recording is larger than 5 MB. Record a shorter ingredient list and try again.');
+            setAudioRecording(null);
+            return;
+          }
+          setAudioRecording(blob);
+          setAudioUrl(URL.createObjectURL(blob));
+        };
+        recorder.start(1000);
+        recordingStartedAtRef.current = performance.now();
+        setVoiceStatus('listening');
+      } catch (error) {
+        const name = error instanceof DOMException ? error.name : '';
+        const message = name === 'NotAllowedError' || name === 'SecurityError'
+          ? 'Microphone permission was denied. Allow microphone access for this site, or use manual entry.'
+          : name === 'NotFoundError' || name === 'DevicesNotFoundError'
+            ? 'No microphone is available. Connect or enable a microphone, or use manual entry.'
+            : 'Could not start microphone recording. Check microphone access and try again, or use manual entry.';
+        setVoiceError(message);
+        setVoiceStatus('idle');
+        streamRef.current?.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        return;
+      }
+    }
+
+    const Constructor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    if (Constructor) {
+      const recognition = new Constructor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = navigator.language || 'en-US';
+      recognition.onresult = (event) => {
+        let next = '';
+        for (let index = 0; index < event.results.length; index += 1) {
+          next += `${event.results[index][0].transcript} `;
+        }
+        transcriptRef.current = next.trim();
+        setTranscript(transcriptRef.current);
+      };
+      recognition.onerror = (event) => {
+        const recording = recorderRef.current?.state === 'recording';
+        const messages: Record<string, string> = {
+          'not-allowed': 'Speech recognition permission was denied. The microphone recording can continue; the transcript is sent only if you choose Pantri AI.',
+          'service-not-allowed': 'The browser transcript service is unavailable. The microphone recording can continue and be interpreted by Pantri AI when you choose.',
+          'no-speech': 'No transcript was detected. The microphone recording can continue; stop it and choose Pantri AI to interpret the recording.',
+          'audio-capture': 'Browser transcription could not access the microphone. Check microphone access; recording may still be available.',
+          'network': 'Browser speech-to-text is unavailable here. Your microphone recording is still active; stop it, then choose “Interpret recording with Pantri AI.”',
+          'aborted': 'Browser speech recognition stopped.',
+        };
+        setVoiceError(messages[event.error] ?? 'Browser speech recognition failed. If recording is active, stop it and send it to Pantri AI, or enter items manually.');
+        recognitionRef.current = null;
+        if (!recording) setVoiceStatus('idle');
+      };
+      recognition.onend = () => {
+        if (recognitionRef.current === recognition) {
+          recognitionRef.current = null;
+          if (recorderRef.current?.state !== 'recording') setVoiceStatus('stopped');
+        }
+      };
+      recognitionRef.current = recognition;
+      try {
+        recognition.start();
+        if (!recorderRef.current) setVoiceStatus('listening');
+      } catch {
+        recognitionRef.current = null;
+        if (recorderRef.current?.state === 'recording') {
+          setVoiceError('Browser speech-to-text could not start, but the microphone recording is active. Stop it to send the recording to Pantri AI.');
+        } else {
+          setVoiceStatus('idle');
+          setVoiceError('Speech recognition could not start. Use manual entry or try again.');
+        }
+      }
+    } else if (!recorderRef.current) {
       setVoiceStatus('idle');
-      setVoiceError('Speech recognition could not start. Use manual entry or try again.');
-      recognitionRef.current = null;
+      setVoiceError('Voice recording is not supported in this browser. You can enter ingredients manually.');
+    } else {
+      setVoiceStatus('listening');
     }
   };
 
@@ -133,6 +231,27 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
       onSuccess: (analysis) => setSuggestions(analysis.items.map((item) => ({ ...item, id: `${Date.now()}-${Math.random().toString(36).slice(2)}` }))),
       onError: () => setVoiceError('Pantri AI could not interpret the transcript. Keep the text and use manual entry, or try again.'),
     });
+  };
+
+  const interpretRecording = () => {
+    if (!audioRecording || interpretVoiceAudio.isPending) return;
+    setVoiceError('');
+    setConfirmed(false);
+    const reader = new FileReader();
+    reader.onerror = () => setVoiceError('The recording could not be read. Try recording again or enter items manually.');
+    reader.onload = () => {
+      const base64 = String(reader.result).split(',')[1] ?? '';
+      const mimeType = audioRecording.type.split(';')[0] as 'audio/webm' | 'audio/mp4' | 'audio/ogg' | 'audio/wav';
+      if (!base64 || !['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/wav'].includes(mimeType)) {
+        setVoiceError('This browser created an unsupported recording format. Use typed entry or browser speech recognition instead.');
+        return;
+      }
+      interpretVoiceAudio.mutate({ data: { audioBase64: base64, mimeType } }, {
+        onSuccess: (analysis) => setSuggestions(analysis.items.map((suggestion) => ({ ...suggestion, id: `${Date.now()}-${Math.random().toString(36).slice(2)}` }))),
+        onError: (error) => setVoiceError(error instanceof Error ? `Pantri AI could not interpret this recording: ${error.message}` : 'Pantri AI could not interpret this recording. Keep the recording and retry, or enter items manually.'),
+      });
+    };
+    reader.readAsDataURL(audioRecording);
   };
 
   const localFallback = () => {
@@ -165,19 +284,48 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
         {!item && (
           <div style={{ marginBottom: 16, padding: 14, border: '1px solid #e5e2d6', borderRadius: 14, background: '#faf9f3' }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <button type="button" className="button button-outline" onClick={voiceStatus === 'listening' ? () => stopRecognition(true) : startRecognition} disabled={!voiceSupported} aria-label={voiceStatus === 'listening' ? 'Stop voice input' : 'Add by voice'} data-testid="button-add-by-voice">
+              <button type="button" className="button button-outline" onClick={voiceStatus === 'listening' ? () => stopRecognition(true) : startRecognition} disabled={!voiceSupported || voiceStatus === 'requesting'} aria-label={voiceStatus === 'listening' ? 'Stop voice input' : 'Add by voice'} data-testid="button-add-by-voice">
                 {voiceStatus === 'listening' ? <Square size={15} /> : <Mic size={15} />}
-                {voiceStatus === 'listening' ? 'Stop' : 'Add by voice'}
+                {voiceStatus === 'requesting' ? 'Starting…' : voiceStatus === 'listening' ? 'Stop' : 'Add by voice'}
               </button>
-              {voiceStatus === 'listening' && <button type="button" className="button button-outline" onClick={() => { stopRecognition(true); setTranscript(''); transcriptRef.current = ''; setSuggestions([]); setVoiceError('Voice input canceled. No items were added.'); }} data-testid="button-cancel-voice">Cancel</button>}
-              {voiceStatus === 'listening' && <span className="form-error" role="status">Listening…</span>}
+              {voiceStatus === 'requesting' && <span className="field-hint" role="status">Requesting microphone access…</span>}
+              {voiceStatus === 'listening' && <button type="button" className="button button-outline" onClick={() => { stopRecognition(false, true); setVoiceStatus('idle'); setTranscript(''); transcriptRef.current = ''; setAudioRecording(null); if (audioUrl) URL.revokeObjectURL(audioUrl); setAudioUrl(''); setSuggestions([]); setVoiceError('Voice input canceled. No items were added.'); }} data-testid="button-cancel-voice">Cancel</button>}
+              {voiceStatus === 'listening' && <span className="form-error" role="status">{recorderRef.current?.state === 'recording' ? 'Recording…' : 'Listening…'}</span>}
               {voiceStatus === 'stopped' && !transcript.trim() && <span className="field-hint" role="status">Stopped listening. If no transcript appears, the browser recognition provider may be unavailable.</span>}
             </div>
             {!voiceSupported && <p className="form-error" role="alert">Speech recognition is not supported in this browser. You can enter ingredients manually below.</p>}
             {voiceSupported && <p className="field-hint" style={{ marginTop: 10 }}>
-              Browser speech recognition may send audio to the browser or operating-system recognition provider. It is not guaranteed to remain local.
-              The reviewed transcript is sent to Pantri AI only when you choose “Interpret with Pantri AI.”
+              Browser speech recognition may send audio to its provider. Pantri also records locally while listening so recording can still work if browser speech-to-text is unavailable. Nothing is sent to Pantri AI unless you choose an Interpret button below; recordings are not saved to your account.
             </p>}
+            {audioRecording && voiceStatus === 'stopped' && <div style={{ marginTop: 10, padding: 10, border: '1px solid #e5e2d6', borderRadius: 10 }}>
+              <strong style={{ display: 'block', fontSize: 12 }}>Microphone recording ready · {Math.floor(recordingDurationSeconds / 60)}:{String(recordingDurationSeconds % 60).padStart(2, '0')} · {(audioRecording.size / 1024).toFixed(0)} KB</strong>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8 }}>
+                <audio
+                  ref={audioPlayerRef}
+                  src={audioUrl}
+                  preload="metadata"
+                  onTimeUpdate={(event) => setPlaybackSeconds(Math.floor(event.currentTarget.currentTime))}
+                  onPlay={() => setAudioIsPlaying(true)}
+                  onPause={() => setAudioIsPlaying(false)}
+                  onEnded={() => setAudioIsPlaying(false)}
+                  onError={() => setVoiceError('The recording could not be played in this browser. You can still send it to Pantri AI or use manual entry.')}
+                />
+                <button type="button" className="button button-outline button-small" aria-label={audioIsPlaying ? 'Pause recorded voice input' : 'Play recorded voice input'} onClick={() => {
+                  const player = audioPlayerRef.current;
+                  if (!player) return;
+                  if (audioIsPlaying) player.pause();
+                  else void player.play().catch(() => setVoiceError('The recording could not be played in this browser. You can still send it to Pantri AI or use manual entry.'));
+                }}>
+                  {audioIsPlaying ? <Pause size={14} /> : <Play size={14} />}
+                  {audioIsPlaying ? 'Pause' : 'Play recording'}
+                </button>
+                <span className="field-hint" aria-label="Recording playback time">
+                  {Math.floor(playbackSeconds / 60)}:{String(playbackSeconds % 60).padStart(2, '0')} / {Math.floor(recordingDurationSeconds / 60)}:{String(recordingDurationSeconds % 60).padStart(2, '0')}
+                </span>
+              </div>
+              <p className="field-hint">This audio will be sent to Pantri AI only if you choose the button below.</p>
+              <button type="button" className="button button-primary button-small" onClick={interpretRecording} disabled={interpretVoiceAudio.isPending || audioRecording.size === 0} data-testid="button-interpret-recording">{interpretVoiceAudio.isPending ? 'Interpreting recording…' : 'Interpret recording with Pantri AI'}</button>
+            </div>}
             <label htmlFor="voice-transcript" style={{ display: 'block', marginTop: 10, fontSize: 12, fontWeight: 700 }}>Editable voice transcript</label>
             <textarea id="voice-transcript" className="pa-textarea" value={transcript} onChange={(event) => { setTranscript(event.target.value); transcriptRef.current = event.target.value; }} placeholder="Say or type ingredients, quantities, units, and storage locations…" maxLength={2000} data-testid="input-voice-transcript" style={{ width: '100%', minHeight: 78, marginTop: 6 }} />
             {transcript.trim() && <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>

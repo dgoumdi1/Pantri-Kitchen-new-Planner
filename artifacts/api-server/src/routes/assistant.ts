@@ -10,6 +10,7 @@ import {
   GenerateAssistantRecipeResponse,
   GetAssistantHistoryResponse,
   InterpretVoiceIngredientsBody,
+  InterpretVoiceIngredientAudioBody,
   InterpretVoiceIngredientsResponse,
   SendAssistantMessageBody,
   SendAssistantMessageResponse,
@@ -78,6 +79,27 @@ const scanLimit = freeTierLimit(
   5,
   "You have reached Pantri's hourly scan limit. Please enter items manually or try again later.",
 );
+const voiceSchema = {
+  type: "object",
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          quantity: { type: ["number", "null"] },
+          unit: { type: ["string", "null"] },
+          category: { type: "string" },
+          location: { type: "string" },
+          clarificationNeeded: { type: "string" },
+        },
+        required: ["name", "quantity", "unit", "category", "location", "clarificationNeeded"],
+      },
+    },
+  },
+  required: ["items"],
+};
 
 function getUserId(req: Parameters<typeof getAuth>[0]): string | undefined {
   return getAuth(req).userId ?? undefined;
@@ -366,32 +388,6 @@ router.post("/assistant/voice-ingredients", sharedFreeTierLimit, scanLimit, asyn
     return;
   }
 
-  const voiceSchema = {
-    type: "object",
-    properties: {
-      items: {
-        type: "array",
-        maxItems: 40,
-        items: {
-          type: "object",
-          properties: {
-            name: { type: "string" },
-            quantity: { type: ["number", "null"] },
-            unit: { type: ["string", "null"] },
-            category: {
-              type: "string",
-              enum: ["Fruit", "Vegetable", "Dairy", "Meat", "Seafood", "Grains", "Bakery", "Frozen", "Condiment", "Beverage", "Snack", "Other"],
-            },
-            location: { type: "string", enum: ["Pantry", "Fridge", "Freezer"] },
-            clarificationNeeded: { type: "string" },
-          },
-          required: ["name", "quantity", "unit", "category", "location", "clarificationNeeded"],
-        },
-      },
-    },
-    required: ["items"],
-  };
-
   try {
     const result = await generateWithTransientRetry(() => getGeminiClient().models.generateContent({
       model: GEMINI_MODEL,
@@ -406,6 +402,71 @@ router.post("/assistant/voice-ingredients", sharedFreeTierLimit, scanLimit, asyn
         "Do not claim that a storage suggestion guarantees food safety.",
         `Transcript: ${parsed.data.transcript.trim()}`,
       ].join("\n"),
+      config: {
+        responseMimeType: "application/json",
+        responseJsonSchema: voiceSchema,
+        maxOutputTokens: 2500,
+      },
+    }));
+    const analysis = InterpretVoiceIngredientsResponse.parse(JSON.parse(getJsonText(result)));
+    res.json(analysis);
+  } catch (error) {
+    sendGeminiError(req, res, error);
+  }
+});
+
+router.post("/assistant/voice-ingredients/audio", sharedFreeTierLimit, scanLimit, async (req, res): Promise<void> => {
+  const userId = getUserId(req);
+  if (!userId) {
+    res.status(401).json({ error: "Sign in to interpret a voice recording." });
+    return;
+  }
+  const parsed = InterpretVoiceIngredientAudioBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Record an audio clip in a supported format and try again." });
+    return;
+  }
+
+  const { audioBase64, mimeType } = parsed.data;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64) || audioBase64.length > 7_000_000) {
+    res.status(413).json({ error: "The recording exceeds Pantri's 5 MB audio limit." });
+    return;
+  }
+  const audio = Buffer.from(audioBase64, "base64");
+  if (audio.byteLength > 5 * 1024 * 1024) {
+    res.status(413).json({ error: "The recording exceeds Pantri's 5 MB audio limit." });
+    return;
+  }
+  const validSignature =
+    (mimeType === "audio/webm" && audio.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) ||
+    (mimeType === "audio/mp4" && audio.subarray(4, 8).toString() === "ftyp") ||
+    (mimeType === "audio/ogg" && audio.subarray(0, 4).toString() === "OggS") ||
+    (mimeType === "audio/wav" && audio.subarray(0, 4).toString() === "RIFF" && audio.subarray(8, 12).toString() === "WAVE");
+  if (!validSignature) {
+    res.status(400).json({ error: "The recording format does not match the audio content. Try another recording or enter items manually." });
+    return;
+  }
+
+  try {
+    const result = await generateWithTransientRetry(() => getGeminiClient().models.generateContent({
+      model: GEMINI_MODEL,
+      contents: [{
+        role: "user",
+        parts: [
+          { text: [
+            "Listen to this user-provided grocery/ingredient recording and interpret it into separate inventory suggestions.",
+            "Preserve explicitly spoken names, quantities, and units exactly where possible.",
+            "Never invent quantities, units, package sizes, expiration dates, or prices.",
+            "If a quantity or unit was not spoken, return null and explain what needs clarification.",
+            "Use category and storage location as separate fields.",
+            'Explicitly spoken storage locations override inference, for example “bread in the freezer” means Bread, Freezer.',
+            "When the location is inferred and uncertain, return it as a suggestion and request confirmation in clarificationNeeded.",
+            "Do not claim that a storage suggestion guarantees food safety.",
+            "Return no more than 40 items as JSON. Use one of the application's known category and storage-location values.",
+          ].join("\n") },
+          { inlineData: { mimeType, data: audioBase64 } },
+        ],
+      }],
       config: {
         responseMimeType: "application/json",
         responseJsonSchema: voiceSchema,

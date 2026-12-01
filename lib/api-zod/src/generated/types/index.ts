@@ -40,6 +40,8 @@ export * from './scanCandidate';
 export * from './scanCandidateLocation';
 export * from './shoppingItem';
 export * from './voiceIngredientAnalysis';
+export * from './voiceIngredientAudioInput';
+export * from './voiceIngredientAudioInputMimeType';
 export * from './voiceIngredientInput';
 export * from './voiceIngredientSuggestion';
 export * from './voiceIngredientSuggestionCategory';

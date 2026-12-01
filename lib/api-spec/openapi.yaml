@@ -210,6 +210,38 @@ paths:
           description: Provider or response-schema failure
         "503":
           description: Gemini API key is not configured
+  /assistant/voice-ingredients/audio:
+    post:
+      operationId: interpretVoiceIngredientAudio
+      tags: [assistant]
+      security:
+        - clerkSession: []
+      summary: Interpret a user-approved audio recording into inventory suggestions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VoiceIngredientAudioInput"
+      responses:
+        "200":
+          description: Editable inventory candidates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoiceIngredientAnalysis"
+        "400":
+          description: Invalid audio
+        "401":
+          description: Authentication required
+        "413":
+          description: Audio exceeds upload limit
+        "429":
+          description: Application or Gemini quota reached
+        "502":
+          description: Provider or response-schema failure
+        "503":
+          description: Gemini API key is not configured
   /assistant/scan:
     post:
       operationId: analyzeKitchenImage
@@ -464,6 +496,17 @@ components:
           type: string
           minLength: 1
           maxLength: 2000
+    VoiceIngredientAudioInput:
+      type: object
+      required: [audioBase64, mimeType]
+      properties:
+        audioBase64:
+          type: string
+          minLength: 100
+          maxLength: 7000000
+        mimeType:
+          type: string
+          enum: [audio/webm, audio/mp4, audio/ogg, audio/wav]
     VoiceIngredientSuggestion:
       type: object
       required: [name, quantity, unit, category, location, clarificationNeeded]

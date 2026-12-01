@@ -734,6 +734,43 @@ export const InterpretVoiceIngredientsResponse = zod.object({
 
 
 /**
+ * @summary Interpret a user-approved audio recording into inventory suggestions
+ */
+export const interpretVoiceIngredientAudioBodyAudioBase64Min = 100;
+export const interpretVoiceIngredientAudioBodyAudioBase64Max = 7000000;
+
+
+
+export const InterpretVoiceIngredientAudioBody = zod.object({
+  "audioBase64": zod.string().min(interpretVoiceIngredientAudioBodyAudioBase64Min).max(interpretVoiceIngredientAudioBodyAudioBase64Max),
+  "mimeType": zod.enum(['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/wav'])
+})
+
+export const interpretVoiceIngredientAudioResponseItemsItemNameMax = 120;
+
+export const interpretVoiceIngredientAudioResponseItemsItemQuantityMin = 0;
+
+export const interpretVoiceIngredientAudioResponseItemsItemUnitMax = 40;
+
+export const interpretVoiceIngredientAudioResponseItemsItemClarificationNeededMax = 300;
+
+export const interpretVoiceIngredientAudioResponseItemsMax = 40;
+
+
+
+export const InterpretVoiceIngredientAudioResponse = zod.object({
+  "items": zod.array(zod.object({
+  "name": zod.string().min(1).max(interpretVoiceIngredientAudioResponseItemsItemNameMax),
+  "quantity": zod.number().min(interpretVoiceIngredientAudioResponseItemsItemQuantityMin).nullable(),
+  "unit": zod.string().max(interpretVoiceIngredientAudioResponseItemsItemUnitMax).nullable(),
+  "category": zod.enum(['Fruit', 'Vegetable', 'Dairy', 'Meat', 'Seafood', 'Grains', 'Bakery', 'Frozen', 'Condiment', 'Beverage', 'Snack', 'Other']),
+  "location": zod.enum(['Pantry', 'Fridge', 'Freezer']),
+  "clarificationNeeded": zod.string().max(interpretVoiceIngredientAudioResponseItemsItemClarificationNeededMax)
+})).max(interpretVoiceIngredientAudioResponseItemsMax)
+})
+
+
+/**
  * @summary Analyze a receipt or food photo; does not change inventory
  */
 export const analyzeKitchenImageBodyImageBase64Min = 100;

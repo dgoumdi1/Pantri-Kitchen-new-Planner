@@ -26,7 +26,7 @@ import type {
   AssistantHistory,
   AssistantMessageInput,
   AssistantReply,
-  GeneratedRecipe,
+  GeneratedRecipeCollection,
   HealthStatus,
   KitchenImageAnalysis,
   KitchenImageInput,
@@ -718,7 +718,7 @@ export const getGenerateAssistantRecipeUrl = () => {
 /**
  * @summary Generate a structured recipe using the signed-in user's kitchen
  */
-export const generateAssistantRecipe = async (recipePromptInput: RecipePromptInput, options?: Parameters<typeof customFetch>[1]): Promise<GeneratedRecipe> => {
+export const generateAssistantRecipe = async (recipePromptInput: RecipePromptInput, options?: Parameters<typeof customFetch>[1]): Promise<GeneratedRecipeCollection> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -734,7 +734,7 @@ export const generateAssistantRecipe = async (recipePromptInput: RecipePromptInp
     }
     return headers;
   };
-return customFetch<GeneratedRecipe>(getGenerateAssistantRecipeUrl(),
+return customFetch<GeneratedRecipeCollection>(getGenerateAssistantRecipeUrl(),
   {
     ...options,
     method: 'POST',

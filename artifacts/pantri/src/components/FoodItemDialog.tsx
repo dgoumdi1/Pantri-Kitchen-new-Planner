@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Mic, Pause, PenLine, Play, ReceiptText, Square, X } from 'lucide-react';
+import { Camera, ImagePlus, Mic, Pause, PenLine, Play, ReceiptText, Square, X } from 'lucide-react';
 import { useAnalyzeKitchenImage, useInterpretVoiceIngredientAudio, useInterpretVoiceIngredients, type KitchenImageAnalysis, type VoiceIngredientSuggestion } from '@workspace/api-client-react';
 import type { FoodCategory, FoodItem, Location } from '../lib/types';
 
-type Props = { item?: FoodItem; onClose: () => void; onSave: (item: Omit<FoodItem, 'id'>) => void; onSaveMany?: (items: Omit<FoodItem, 'id'>[]) => void | Promise<void> };
+type Props = { item?: FoodItem; onClose: () => void; onSave: (item: Omit<FoodItem, 'id'>) => void | Promise<void>; onSaveMany?: (items: Omit<FoodItem, 'id'>[]) => void | Promise<void> };
 type Values = { name: string; quantity: string; unit: string; location: Location; expirationDate: string };
 type ReceiptDraft = KitchenImageAnalysis['items'][number];
 type SpeechRecognitionEventLike = Event & { results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> };
@@ -38,8 +38,10 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
     expirationDate: item?.expirationDate ?? '',
   });
   const [error, setError] = useState('');
+  const [manualSaving, setManualSaving] = useState(false);
   const [addMode, setAddMode] = useState<'choose' | 'voice' | 'manual' | 'receipt'>(item ? 'manual' : 'choose');
   const [receiptConsent, setReceiptConsent] = useState(false);
+  const [scanMode, setScanMode] = useState<'receipt' | 'food_photo'>('receipt');
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptDrafts, setReceiptDrafts] = useState<ReceiptDraft[]>([]);
   const [receiptError, setReceiptError] = useState('');
@@ -239,21 +241,30 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
   };
 
   const update = (key: keyof Values, value: string) => setValues((current) => ({ ...current, [key]: value }));
-  const submit = (event: React.FormEvent<HTMLFormElement>) => {
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!values.name.trim()) { setError('Please add a food name.'); return; }
     if (!values.quantity || Number(values.quantity) <= 0) { setError('Quantity must be greater than zero.'); return; }
-    onSave({ name: values.name.trim(), quantity: Number(values.quantity), unit: values.unit, location: values.location, expirationDate: values.expirationDate });
+    setManualSaving(true);
+    setError('');
+    try {
+      await onSave({ name: values.name.trim(), quantity: Number(values.quantity), unit: values.unit, location: values.location, expirationDate: values.expirationDate });
+    } catch (cause) {
+      setError(cause instanceof Error ? `Could not save inventory: ${cause.message}` : 'Could not save this item. Please retry.');
+    } finally {
+      setManualSaving(false);
+    }
   };
 
-  const chooseReceipt = (camera: boolean) => {
+  const chooseImage = (mode: 'receipt' | 'food_photo', camera: boolean) => {
     setAddMode('receipt');
+    setScanMode(mode);
     setReceiptError('');
     setReceiptFile(null);
     setReceiptDrafts([]);
     (camera ? cameraInput : receiptFileInput).current?.click();
   };
-  const analyzeSelectedReceipt = () => {
+  const analyzeSelectedImage = () => {
     if (!receiptFile || !receiptConsent || analyzeReceipt.isPending) return;
     setReceiptError('');
     const reader = new FileReader();
@@ -261,7 +272,7 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
     reader.onload = () => {
       const imageBase64 = String(reader.result).split(',')[1] ?? '';
       if (!imageBase64) { setReceiptError('The receipt image could not be read. Try another image.'); return; }
-      analyzeReceipt.mutate({ data: { imageBase64, mimeType: receiptFile.type as 'image/jpeg' | 'image/png' | 'image/webp', mode: 'receipt' } }, {
+      analyzeReceipt.mutate({ data: { imageBase64, mimeType: receiptFile.type as 'image/jpeg' | 'image/png' | 'image/webp', mode: scanMode } }, {
         onSuccess: (analysis) => {
           setReceiptDrafts(analysis.items);
           if (!analysis.items.length) setReceiptError('No food items could be read. Try a clearer photo or enter items manually.');
@@ -363,8 +374,10 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
         {!item && addMode === 'choose' && (
           <div style={{ display: 'grid', gap: 10 }}>
             <p className="field-hint" style={{ margin: '0 0 4px' }}>How would you like to add food to your inventory?</p>
-            <button type="button" className="button button-outline" onClick={() => chooseReceipt(false)}><ReceiptText size={17} /> Scan a receipt</button>
-            <button type="button" className="button button-outline" onClick={() => chooseReceipt(true)}><Camera size={17} /> Take a receipt photo</button>
+            <button type="button" className="button button-outline" onClick={() => chooseImage('receipt', false)}><ReceiptText size={17} /> Scan a receipt</button>
+            <button type="button" className="button button-outline" onClick={() => chooseImage('receipt', true)}><Camera size={17} /> Take a receipt photo</button>
+            <button type="button" className="button button-outline" onClick={() => chooseImage('food_photo', false)}><ImagePlus size={17} /> Choose a photo of food</button>
+            <button type="button" className="button button-outline" onClick={() => chooseImage('food_photo', true)}><Camera size={17} /> Take a photo of your fridge or food</button>
             <button type="button" className="button button-outline" onClick={() => setAddMode('voice')}><Mic size={17} /> Add by voice</button>
             <button type="button" className="button button-outline" onClick={() => setAddMode('manual')}><PenLine size={17} /> Write items manually</button>
             {receiptError && <p className="form-error" role="alert">{receiptError}</p>}
@@ -459,22 +472,22 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
         {!item && addMode === 'receipt' && (
           <div>
             <button type="button" className="button button-quiet button-small" onClick={() => { setAddMode('choose'); setReceiptDrafts([]); setReceiptFile(null); setReceiptError(''); }}>← Back to options</button>
-            <p className="field-hint">Choose a clear receipt image. Food and storage suggestions will be reviewed before anything is added.</p>
+            <p className="field-hint">{scanMode === 'receipt' ? 'Choose a clear receipt image. Food and storage suggestions will be reviewed before anything is added.' : 'Choose a clear photo of food in your fridge, freezer, or on a table. Only visible foods are suggested; review quantities and storage locations before adding.'}</p>
             {!receiptDrafts.length && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '10px 0' }}>
-              <button type="button" className="button button-outline" onClick={() => chooseReceipt(false)}><ReceiptText size={15} /> Choose receipt image</button>
-              <button type="button" className="button button-outline" onClick={() => chooseReceipt(true)}><Camera size={15} /> Take photo</button>
+              <button type="button" className="button button-outline" onClick={() => chooseImage(scanMode, false)}><ReceiptText size={15} /> Choose {scanMode === 'receipt' ? 'receipt' : 'food'} image</button>
+              <button type="button" className="button button-outline" onClick={() => chooseImage(scanMode, true)}><Camera size={15} /> Take {scanMode === 'receipt' ? 'receipt' : 'food'} photo</button>
             </div>}
             <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '12px 0', fontSize: 12 }}>
               <input type="checkbox" checked={receiptConsent} onChange={(event) => setReceiptConsent(event.target.checked)} />
-              I agree to send this receipt image to Google for analysis. Pantri does not retain the image.
+              I agree to send this {scanMode === 'receipt' ? 'receipt' : 'food'} image to Google for analysis. Pantri does not retain the image.
             </label>
             {receiptFile && <p className="field-hint" role="status">{receiptFile.name} · {(receiptFile.size / 1024).toFixed(0)} KB</p>}
-            {receiptFile && !receiptDrafts.length && <button type="button" className="button button-primary" onClick={analyzeSelectedReceipt} disabled={!receiptConsent || analyzeReceipt.isPending}>
-              {analyzeReceipt.isPending ? 'Reading receipt…' : 'Read receipt'}
+            {receiptFile && !receiptDrafts.length && <button type="button" className="button button-primary" onClick={analyzeSelectedImage} disabled={!receiptConsent || analyzeReceipt.isPending}>
+              {analyzeReceipt.isPending ? 'Analyzing image…' : scanMode === 'receipt' ? 'Read receipt' : 'Find food in photo'}
             </button>}
             {receiptError && <p className="form-error" role="alert">{receiptError}</p>}
             {receiptDrafts.length > 0 && <div style={{ marginTop: 14 }}>
-              <strong style={{ fontSize: 13 }}>Review receipt items</strong>
+              <strong style={{ fontSize: 13 }}>Review {scanMode === 'receipt' ? 'receipt' : 'photo'} items</strong>
               <p className="field-hint">Check quantities and storage locations. Nothing is added until you confirm.</p>
               {receiptDrafts.map((draft, index) => <div key={`${draft.name}-${index}`} style={{ display: 'grid', gridTemplateColumns: '1.4fr .7fr .8fr 1fr auto', gap: 7, alignItems: 'end', marginTop: 8 }}>
                 <label className="field"><span>Food</span><input value={draft.name} onChange={(event) => setReceiptDrafts((rows) => rows.map((row, i) => i === index ? { ...row, name: event.target.value } : row))} /></label>
@@ -522,7 +535,7 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
           {error && <p className="form-error" role="alert" data-testid="status-food-error">{error}</p>}
           <div className="modal-actions">
             <button type="button" className="button button-outline" onClick={closeAndStop} data-testid="button-cancel-food">Cancel</button>
-            <button type="submit" className="button button-primary" data-testid="button-save-food">{item ? 'Save changes' : 'Add item'}</button>
+            <button type="submit" className="button button-primary" disabled={manualSaving} data-testid="button-save-food">{manualSaving ? 'Saving…' : item ? 'Save changes' : 'Add item'}</button>
           </div>
         </form>}
       </section>

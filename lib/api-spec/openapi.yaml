@@ -169,11 +169,11 @@ paths:
               $ref: "#/components/schemas/RecipePromptInput"
       responses:
         "200":
-          description: Generated recipe with explicit ingredient quantities
+          description: Several preference-aware recipes with explicit ingredient quantities
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/GeneratedRecipe"
+                $ref: "#/components/schemas/GeneratedRecipeCollection"
         "401":
           description: Authentication required
         "429":
@@ -462,6 +462,15 @@ components:
     GeneratedRecipe:
       allOf:
         - $ref: "#/components/schemas/SavedRecipe"
+    GeneratedRecipeCollection:
+      type: object
+      required: [recipes]
+      properties:
+        recipes:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: { $ref: "#/components/schemas/GeneratedRecipe" }
     KitchenImageInput:
       type: object
       required: [imageBase64, mimeType, mode]

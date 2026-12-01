@@ -21,6 +21,7 @@ export * from './foodItem';
 export * from './foodItemCategory';
 export * from './foodItemLocation';
 export * from './generatedRecipe';
+export * from './generatedRecipeCollection';
 export * from './healthStatus';
 export * from './kitchenImageAnalysis';
 export * from './kitchenImageInput';

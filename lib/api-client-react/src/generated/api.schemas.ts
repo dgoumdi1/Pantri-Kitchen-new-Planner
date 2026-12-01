@@ -338,6 +338,14 @@ export interface RecipePromptInput {
 
 export type GeneratedRecipe = SavedRecipe;
 
+export interface GeneratedRecipeCollection {
+  /**
+     * @minItems 4
+     * @maxItems 4
+     */
+  recipes: GeneratedRecipe[];
+}
+
 export type KitchenImageInputMimeType = typeof KitchenImageInputMimeType[keyof typeof KitchenImageInputMimeType];
 
 

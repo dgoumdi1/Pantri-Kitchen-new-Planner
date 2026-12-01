@@ -251,6 +251,18 @@ function PantriApp() {
     if (exists) return;
     updateData({ ...data, shopping: [...data.shopping, { ...item, id: createId() }] });
   };
+  const addShoppingItems = async (items: Omit<ShoppingItem, 'id'>[]) => {
+    const known = new Set(data.shopping.filter((item) => !item.checked).map((item) => item.name.trim().toLowerCase()));
+    const fresh = items.filter((item) => {
+      const key = item.name.trim().toLowerCase();
+      if (known.has(key)) return false;
+      known.add(key);
+      return true;
+    });
+    if (!fresh.length) return;
+    await persistData({ ...data, shopping: [...data.shopping, ...fresh.map((item) => ({ ...item, id: createId() }))] });
+    notify(`${fresh.length} ${fresh.length === 1 ? 'ingredient' : 'ingredients'} added to your shopping list.`);
+  };
   const toggleShopping = (id: string) => updateData({ ...data, shopping: data.shopping.map((item) => item.id === id ? { ...item, checked: !item.checked } : item) });
   const deleteShopping = (id: string) => updateData({ ...data, shopping: data.shopping.filter((item) => item.id !== id) });
 
@@ -327,7 +339,7 @@ function PantriApp() {
               <ShoppingPage data={data} onAdd={addShopping} onToggle={toggleShopping} onDelete={deleteShopping} />
             </Route>
             <Route path="/assistant">
-              <AssistantPage data={toApiData(data)} userId={accountId} onApplyAction={applyAssistantAction} onSaveRecipe={saveGeneratedRecipe} onManualEntry={openAdd} />
+              <AssistantPage data={toApiData(data)} userId={accountId} onApplyAction={applyAssistantAction} onSaveRecipe={saveGeneratedRecipe} onAddShoppingItems={addShoppingItems} onManualEntry={openAdd} />
             </Route>
             <Route path="/settings">
               <SettingsPage preferences={data.preferences} onChange={changePreferences} displayName={displayName ?? ''} onSaveName={updateDisplayName} onDeleteAccount={deleteAccount} onSignOut={() => void signOut({ redirectUrl: basePath || '/' })} />

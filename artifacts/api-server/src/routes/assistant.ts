@@ -34,7 +34,7 @@ const router: IRouter = Router();
 const oneHour = 60 * 60 * 1000;
 const sharedFreeTierLimit = rateLimit({
   windowMs: oneHour,
-  limit: 50,
+  limit: 150,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   keyGenerator: () => "pantri-gemini-free-tier",
@@ -76,8 +76,8 @@ const recipeLimit = freeTierLimit(
   "You have reached Pantri's hourly recipe limit. Please try again later.",
 );
 const scanLimit = freeTierLimit(
-  5,
-  "You have reached Pantri's hourly scan limit. Please enter items manually or try again later.",
+  20,
+  "You have reached Pantri's hourly scan limit of 20. Please enter items manually or try again later.",
 );
 const voiceSchema = {
   type: "object",
@@ -323,7 +323,7 @@ router.post("/assistant/recipes", sharedFreeTierLimit, recipeLimit, async (req, 
   }
 
   const data = await loadAccountData(userId);
-  const recipeSchema = {
+  const recipeItemSchema = {
     type: "object",
     properties: {
       title: { type: "string" },
@@ -346,34 +346,42 @@ router.post("/assistant/recipes", sharedFreeTierLimit, recipeLimit, async (req, 
     },
     required: ["title", "servings", "ingredients", "instructions", "minutes", "dietaryTags"],
   };
+  const recipeSchema = {
+    type: "object",
+    properties: { recipes: { type: "array", minItems: 4, maxItems: 4, items: recipeItemSchema } },
+    required: ["recipes"],
+  };
 
   try {
     const result = await generateWithTransientRetry(() => getGeminiClient().models.generateContent({
       model: GEMINI_MODEL,
       contents: [
-        "Create one practical recipe. Ingredient amounts must be explicit numeric quantities with units. Do not invent nutrition facts. Return JSON only.",
+        "Create exactly four distinct practical recipes. Use the user's pantry ingredients as the starting point whenever suitable, while listing any additional ingredients the recipe needs. Follow every dietary preference in every recipe. Do not include any listed allergen. Cover the preferred cuisines across the set; when one cuisine is selected, make every recipe from that cuisine. Include the relevant cuisine and dietary labels in each recipe's dietaryTags. Make the four recipes meaningfully different. Ingredient amounts must be explicit numeric quantities with units. Do not invent nutrition facts. Return JSON only with a recipes array.",
         `User request: ${parsed.data.prompt.trim()}`,
         `Available inventory: ${JSON.stringify(data.inventory.slice(0, 100))}`,
-        `Dietary preferences: ${JSON.stringify(data.preferences.dietaryFilters)}`,
-        `Preferred cuisines: ${JSON.stringify(data.preferences.cuisinePreferences)}`,
-        `Allergies to avoid completely: ${JSON.stringify(data.preferences.allergyFilters)}`,
+        `Dietary preferences that each recipe must satisfy: ${JSON.stringify(data.preferences.dietaryFilters)}`,
+        `Preferred cuisines to cover across the set: ${JSON.stringify(data.preferences.cuisinePreferences.filter((cuisine) => cuisine !== "Worldwide"))}`,
+        `Allergies that each recipe must avoid completely: ${JSON.stringify(data.preferences.allergyFilters)}`,
         `Measurement preference: ${data.preferences.units}`,
       ].join("\n\n"),
       config: {
         responseMimeType: "application/json",
         responseJsonSchema: recipeSchema,
-        maxOutputTokens: 2500,
+        maxOutputTokens: 6500,
       },
     }));
-    const generated = JSON.parse(getJsonText(result)) as Record<string, unknown>;
-    const recipe = GenerateAssistantRecipeResponse.parse({
-      ...generated,
+    const generated = JSON.parse(getJsonText(result)) as { recipes?: unknown[] };
+    const response = GenerateAssistantRecipeResponse.parse({
+      recipes: (generated.recipes ?? []).map((candidate) => ({
+      ...(candidate as Record<string, unknown>),
       id: randomUUID(),
       caloriesPerServing: null,
       proteinGramsPerServing: null,
       fiberGramsPerServing: null,
+      })),
     });
-    res.json(recipe);
+    if (response.recipes.length !== 4) throw new Error("Gemini returned an incomplete recipe collection.");
+    res.json(response);
   } catch (error) {
     sendGeminiError(req, res, error);
   }

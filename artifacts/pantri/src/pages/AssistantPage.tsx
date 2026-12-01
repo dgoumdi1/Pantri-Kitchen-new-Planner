@@ -11,14 +11,17 @@ import {
   type AccountData,
   type AssistantAction,
   type AssistantHistory,
+  type GeneratedRecipeCollection,
   type GeneratedRecipe,
   type KitchenImageAnalysis,
 } from '@workspace/api-client-react';
+import type { ShoppingItem } from '../lib/types';
 
 type AssistantPageProps = {
   data: AccountData;
   onApplyAction: (action: AssistantAction) => Promise<void>;
   onSaveRecipe: (recipe: GeneratedRecipe) => Promise<void>;
+  onAddShoppingItems: (items: Omit<ShoppingItem, 'id'>[]) => Promise<void>;
   onManualEntry: () => void;
   userId: string;
 };
@@ -37,7 +40,7 @@ const getErrorMessage = (error: unknown) => {
 };
 const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry, userId }: AssistantPageProps) {
+export function AssistantPage({ data, onApplyAction, onSaveRecipe, onAddShoppingItems, onManualEntry, userId }: AssistantPageProps) {
   const queryClient = useQueryClient();
   const historyKey = getGetAssistantHistoryQueryKey();
   const historyQuery = useGetAssistantHistory({ query: { queryKey: historyKey } });
@@ -61,12 +64,12 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
   const [scanBusy, setScanBusy] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [recipePrompt, setRecipePrompt] = useState('');
-  const [servings, setServings] = useState('2');
+  const [servings, setServings] = useState(String(data.preferences.householdSize));
   const [timeLimit, setTimeLimit] = useState('30');
-  const [recipe, setRecipe] = useState<GeneratedRecipe | null>(null);
-  const [recipeSaveState, setRecipeSaveState] = useState<'idle' | 'saved' | 'error'>('idle');
-  const [recipeSaveBusy, setRecipeSaveBusy] = useState(false);
-  const [recipeSaveError, setRecipeSaveError] = useState('');
+  const [generatedRecipes, setGeneratedRecipes] = useState<GeneratedRecipe[]>([]);
+  const [recipeSaveStates, setRecipeSaveStates] = useState<Record<string, 'saved' | 'saving'>>({});
+  const [recipeErrors, setRecipeErrors] = useState<Record<string, string>>({});
+  const [shoppingBusyRecipe, setShoppingBusyRecipe] = useState<string | null>(null);
   const [toast, setToast] = useState('');
 
   const inventoryNames = useMemo(() => new Set(data.inventory.map((item) => normalizeName(item.name))), [data.inventory]);
@@ -115,21 +118,16 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
   const submitRecipe = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const prompt = [
-      recipePrompt.trim(),
-      `Make a structured recipe for ${servings} servings.`,
+      recipePrompt.trim() || 'Create varied meal ideas based on my kitchen and preferences.',
+      `Make each recipe for ${servings} servings.`,
       `Keep preparation and cooking time to about ${timeLimit} minutes.`,
-      `Use these ingredients when suitable: ${data.inventory.map((item) => `${item.quantity} ${item.unit} ${item.name}`).join(', ') || 'no inventory is currently recorded'}.`,
-      `Respect these dietary preferences: ${data.preferences.dietaryFilters.join(', ') || 'none specified'}.`,
-      `Prefer these cuisines: ${data.preferences.cuisinePreferences.filter((cuisine) => cuisine !== 'Worldwide').join(', ') || 'any cuisine'}.`,
-      `Avoid these allergens completely: ${data.preferences.allergyFilters.join(', ') || 'none specified'}.`,
-      `Measurement preference: ${data.preferences.units}.`,
     ].join(' ');
-    if (!consented || !recipePrompt.trim()) return;
-    setRecipe(null);
-    setRecipeSaveState('idle');
-    setRecipeSaveError('');
+    if (!consented || generateRecipe.isPending) return;
+    setGeneratedRecipes([]);
+    setRecipeSaveStates({});
+    setRecipeErrors({});
     generateRecipe.mutate({ data: { prompt } }, {
-      onSuccess: (generated) => setRecipe(generated),
+      onSuccess: (generated: GeneratedRecipeCollection) => setGeneratedRecipes(generated.recipes),
     });
   };
 
@@ -218,18 +216,44 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
     }
   };
 
-  const saveGeneratedRecipe = async () => {
-    if (!recipe || recipeSaveBusy) return;
-    setRecipeSaveBusy(true);
-    setRecipeSaveError('');
+  const saveGeneratedRecipe = async (recipe: GeneratedRecipe) => {
+    if (recipeSaveStates[recipe.id] === 'saving' || recipeSaveStates[recipe.id] === 'saved') return;
+    setRecipeSaveStates((current) => ({ ...current, [recipe.id]: 'saving' }));
+    setRecipeErrors((current) => ({ ...current, [recipe.id]: '' }));
     try {
       await onSaveRecipe(recipe);
-      setRecipeSaveState('saved');
+      setRecipeSaveStates((current) => ({ ...current, [recipe.id]: 'saved' }));
     } catch (error) {
-      setRecipeSaveError(getErrorMessage(error));
-      setRecipeSaveState('error');
+      setRecipeSaveStates((current) => { const next = { ...current }; delete next[recipe.id]; return next; });
+      setRecipeErrors((current) => ({ ...current, [recipe.id]: getErrorMessage(error) }));
+    }
+  };
+
+  const missingIngredients = (recipe: GeneratedRecipe) => recipe.ingredients.filter((ingredient) => {
+    const target = normalizeName(ingredient.name);
+    return !data.inventory.some((item) => {
+      const have = normalizeName(item.name);
+      return have === target || have.includes(target) || target.includes(have);
+    });
+  });
+
+  const addRecipeMissingToShopping = async (recipe: GeneratedRecipe) => {
+    const missing = missingIngredients(recipe);
+    if (!missing.length || shoppingBusyRecipe) return;
+    setShoppingBusyRecipe(recipe.id);
+    setRecipeErrors((current) => ({ ...current, [recipe.id]: '' }));
+    try {
+      await onAddShoppingItems(missing.map((ingredient) => ({
+        name: ingredient.name,
+        quantity: ingredient.quantity,
+        unit: ingredient.unit,
+        checked: false,
+        sourceRecipe: recipe.title.slice(0, 120),
+      })));
+    } catch (error) {
+      setRecipeErrors((current) => ({ ...current, [recipe.id]: getErrorMessage(error) }));
     } finally {
-      setRecipeSaveBusy(false);
+      setShoppingBusyRecipe(null);
     }
   };
 
@@ -387,18 +411,18 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
           </section>
 
           <section className="pa-panel" aria-labelledby="pa-recipe-title">
-            <div className="pa-panel-head"><div className="pa-title-wrap"><span className="pa-icon"><ChefHat size={17} /></span><div><h2 id="pa-recipe-title">Build a recipe</h2><div className="pa-subhead">A structured recipe, ready for your table</div></div></div></div>
+            <div className="pa-panel-head"><div className="pa-title-wrap"><span className="pa-icon"><ChefHat size={17} /></span><div><h2 id="pa-recipe-title">Generate recipes</h2><div className="pa-subhead">Four ideas shaped by your kitchen and preferences</div></div></div></div>
             <form className="pa-section-body" onSubmit={submitRecipe} data-testid="form-assistant-recipe">
               <div className="pa-fields">
-                <div className="pa-field full"><label htmlFor="assistant-recipe-prompt">What sounds good?</label><textarea id="assistant-recipe-prompt" className="pa-textarea" value={recipePrompt} onChange={(event) => setRecipePrompt(event.target.value)} placeholder="A cozy weeknight dinner, something bright with lentils…" maxLength={800} required data-testid="input-assistant-recipe-prompt" /></div>
+                <div className="pa-field full"><label htmlFor="assistant-recipe-prompt">Any extra request? (optional)</label><textarea id="assistant-recipe-prompt" className="pa-textarea" value={recipePrompt} onChange={(event) => setRecipePrompt(event.target.value)} placeholder="For example: quick Moroccan dinners, something with chickpeas…" maxLength={800} data-testid="input-assistant-recipe-prompt" /></div>
                 <div className="pa-field"><label htmlFor="assistant-recipe-servings">Servings</label><input id="assistant-recipe-servings" className="pa-input" type="number" min="1" max="30" value={servings} onChange={(event) => setServings(event.target.value)} data-testid="input-assistant-recipe-servings" /></div>
                 <div className="pa-field"><label htmlFor="assistant-recipe-time">Time, in minutes</label><input id="assistant-recipe-time" className="pa-input" type="number" min="1" max="180" value={timeLimit} onChange={(event) => setTimeLimit(event.target.value)} data-testid="input-assistant-recipe-time" /></div>
               </div>
-              <div className="pa-button-row"><button className="pa-button" type="submit" disabled={!consented || !recipePrompt.trim() || generateRecipe.isPending} aria-describedby={!consented ? 'recipe-create-disabled-reason' : !recipePrompt.trim() ? 'recipe-create-disabled-reason' : undefined} data-testid="button-generate-assistant-recipe">{generateRecipe.isPending ? <LoaderCircle size={14} /> : <Sparkles size={14} />}{generateRecipe.isPending ? 'Putting it together…' : 'Create recipe'}</button><span className="pa-field-hint" style={{ alignSelf: 'center' }}>Uses your inventory and preferences</span></div>
-              {(!consented || !recipePrompt.trim()) && <p id="recipe-create-disabled-reason" className="pa-field-hint" role="status">{!consented ? 'Create recipe is disabled: check the data-use consent above first.' : 'Create recipe is disabled: describe what you want to cook first.'}</p>}
+              <p className="pa-field-hint" style={{ margin: '10px 0' }}>Using {data.inventory.length} kitchen items · {data.preferences.cuisinePreferences.filter((cuisine) => cuisine !== 'Worldwide').join(', ') || 'any cuisine'} · {data.preferences.dietaryFilters.join(', ') || 'no dietary filter'} · avoiding {data.preferences.allergyFilters.join(', ') || 'no listed allergens'}.</p>
+              <div className="pa-button-row"><button className="pa-button" type="submit" disabled={!consented || generateRecipe.isPending} aria-describedby={!consented ? 'recipe-create-disabled-reason' : undefined} data-testid="button-generate-assistant-recipe">{generateRecipe.isPending ? <LoaderCircle size={14} /> : <Sparkles size={14} />}{generateRecipe.isPending ? 'Creating four recipes…' : 'Generate 4 recipes'}</button><span className="pa-field-hint" style={{ alignSelf: 'center' }}>Based on your pantry and saved preferences</span></div>
+              {!consented && <p id="recipe-create-disabled-reason" className="pa-field-hint" role="status">Generation is disabled until you check the data-use consent above.</p>}
               {generateRecipe.isError && <div className="pa-error" role="alert" data-testid="error-generate-recipe"><AlertCircle size={14} />{getErrorMessage(generateRecipe.error)}</div>}
-              {recipe && <RecipeResult recipe={recipe} saved={recipeSaveState === 'saved'} saving={recipeSaveBusy} onSave={() => void saveGeneratedRecipe()} />}
-              {recipeSaveError && <div className="pa-error" role="alert"><AlertCircle size={14} />{recipeSaveError}</div>}
+              {generatedRecipes.length > 0 && <div style={{ display: 'grid', gap: 12 }} data-testid="list-generated-recipes">{generatedRecipes.map((recipe) => <RecipeResult key={recipe.id} recipe={recipe} inventory={data.inventory} saved={recipeSaveStates[recipe.id] === 'saved'} saving={recipeSaveStates[recipe.id] === 'saving'} shoppingBusy={shoppingBusyRecipe === recipe.id} error={recipeErrors[recipe.id] ?? ''} onSave={() => void saveGeneratedRecipe(recipe)} onAddMissing={() => void addRecipeMissingToShopping(recipe)} />)}</div>}
             </form>
           </section>
         </div>
@@ -465,15 +489,33 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
   );
 }
 
-function RecipeResult({ recipe, saved, saving, onSave }: { recipe: GeneratedRecipe; saved: boolean; saving: boolean; onSave: () => void }) {
+function RecipeResult({ recipe, inventory, saved, saving, shoppingBusy, error, onSave, onAddMissing }: {
+  recipe: GeneratedRecipe;
+  inventory: AccountData['inventory'];
+  saved: boolean;
+  saving: boolean;
+  shoppingBusy: boolean;
+  error: string;
+  onSave: () => void;
+  onAddMissing: () => void;
+}) {
+  const missing = recipe.ingredients.filter((ingredient) => !inventory.some((item) => {
+    const have = normalizeName(item.name);
+    const needed = normalizeName(ingredient.name);
+    return have === needed || have.includes(needed) || needed.includes(have);
+  }));
   return <article className="pa-recipe-result" data-testid="card-generated-recipe">
     <h3>{recipe.title}</h3>
     <div className="pa-recipe-meta"><span><Clock3 size={12} /> {recipe.minutes} min</span><span>{recipe.servings} servings</span>{recipe.caloriesPerServing != null && <span>{recipe.caloriesPerServing} cal / serving</span>}{recipe.dietaryTags.map((tag) => <span key={tag}>{tag}</span>)}</div>
     <div className="pa-recipe-columns">
-      <section><h4>Ingredients</h4>{recipe.ingredients.map((ingredient, index) => <div className="pa-ingredient" key={`${ingredient.name}-${index}`} data-testid={`ingredient-generated-${index}`}><span>{ingredient.name}</span><span>{ingredient.quantity} {ingredient.unit}</span></div>)}</section>
+      <section><h4>Ingredients · {recipe.ingredients.length - missing.length} on hand</h4>{recipe.ingredients.map((ingredient, index) => {
+        const inPantry = !missing.some((item) => item.name === ingredient.name);
+        return <div className="pa-ingredient" key={`${ingredient.name}-${index}`} data-testid={`ingredient-generated-${index}`}><span>{ingredient.name}<small style={{ display: 'block', color: inPantry ? '#51805d' : '#a0784d' }}>{inPantry ? 'In your pantry' : 'Needed'}</small></span><span>{ingredient.quantity} {ingredient.unit}</span></div>;
+      })}</section>
       <section><h4>Method</h4><ol className="pa-instructions">{recipe.instructions.map((instruction, index) => <li key={`${index}-${instruction.slice(0, 20)}`}>{instruction}</li>)}</ol></section>
     </div>
-    <div className="pa-button-row"><button type="button" className={`pa-button ${saved ? 'secondary' : ''}`} onClick={onSave} disabled={saved || saving} data-testid="button-save-generated-recipe">{saved ? <><Check size={14} /> Saved to recipes</> : saving ? <><LoaderCircle size={14} /> Saving…</> : <><Plus size={14} /> Save this recipe</>}</button></div>
+    <div className="pa-button-row"><button type="button" className={`pa-button ${saved ? 'secondary' : ''}`} onClick={onSave} disabled={saved || saving} data-testid="button-save-generated-recipe">{saved ? <><Check size={14} /> Saved to recipes</> : saving ? <><LoaderCircle size={14} /> Saving…</> : <><Plus size={14} /> Save this recipe</>}</button>{missing.length > 0 && <button type="button" className="pa-button outline" onClick={onAddMissing} disabled={shoppingBusy} data-testid="button-add-generated-missing">{shoppingBusy ? <><LoaderCircle size={14} /> Adding…</> : <><Plus size={14} /> Add {missing.length} missing to shopping list</>}</button>}</div>
+    {error && <div className="pa-error" role="alert"><AlertCircle size={14} />{error}</div>}
     {saved && <div className="pa-status" role="status" data-testid="status-recipe-saved">Recipe saved to your collection.</div>}
   </article>;
 }

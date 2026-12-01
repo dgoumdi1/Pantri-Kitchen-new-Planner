@@ -656,45 +656,50 @@ export const GenerateAssistantRecipeBody = zod.object({
 })
 
 
-export const generateAssistantRecipeResponseOneTitleMax = 160;
+export const generateAssistantRecipeResponseRecipesItemOneTitleMax = 160;
 
-export const generateAssistantRecipeResponseOneServingsMax = 30;
+export const generateAssistantRecipeResponseRecipesItemOneServingsMax = 30;
 
-export const generateAssistantRecipeResponseOneIngredientsItemNameMax = 120;
+export const generateAssistantRecipeResponseRecipesItemOneIngredientsItemNameMax = 120;
 
-export const generateAssistantRecipeResponseOneIngredientsItemQuantityMin = 0;
+export const generateAssistantRecipeResponseRecipesItemOneIngredientsItemQuantityMin = 0;
 
-export const generateAssistantRecipeResponseOneIngredientsItemUnitMax = 40;
+export const generateAssistantRecipeResponseRecipesItemOneIngredientsItemUnitMax = 40;
 
-export const generateAssistantRecipeResponseOneInstructionsItemMax = 500;
+export const generateAssistantRecipeResponseRecipesItemOneInstructionsItemMax = 500;
 
-export const generateAssistantRecipeResponseOneMinutesMax = 1440;
+export const generateAssistantRecipeResponseRecipesItemOneMinutesMax = 1440;
 
-export const generateAssistantRecipeResponseOneDietaryTagsItemMax = 40;
+export const generateAssistantRecipeResponseRecipesItemOneDietaryTagsItemMax = 40;
 
-export const generateAssistantRecipeResponseOneCaloriesPerServingMin = 0;
+export const generateAssistantRecipeResponseRecipesItemOneCaloriesPerServingMin = 0;
 
-export const generateAssistantRecipeResponseOneProteinGramsPerServingMin = 0;
+export const generateAssistantRecipeResponseRecipesItemOneProteinGramsPerServingMin = 0;
 
-export const generateAssistantRecipeResponseOneFiberGramsPerServingMin = 0;
+export const generateAssistantRecipeResponseRecipesItemOneFiberGramsPerServingMin = 0;
+
+export const generateAssistantRecipeResponseRecipesMin = 4;
+export const generateAssistantRecipeResponseRecipesMax = 4;
 
 
 
 export const GenerateAssistantRecipeResponse = zod.object({
+  "recipes": zod.array(zod.object({
   "id": zod.string().min(1),
-  "title": zod.string().min(1).max(generateAssistantRecipeResponseOneTitleMax),
-  "servings": zod.number().int().min(1).max(generateAssistantRecipeResponseOneServingsMax),
+  "title": zod.string().min(1).max(generateAssistantRecipeResponseRecipesItemOneTitleMax),
+  "servings": zod.number().int().min(1).max(generateAssistantRecipeResponseRecipesItemOneServingsMax),
   "ingredients": zod.array(zod.object({
-  "name": zod.string().min(1).max(generateAssistantRecipeResponseOneIngredientsItemNameMax),
-  "quantity": zod.number().min(generateAssistantRecipeResponseOneIngredientsItemQuantityMin),
-  "unit": zod.string().min(1).max(generateAssistantRecipeResponseOneIngredientsItemUnitMax)
+  "name": zod.string().min(1).max(generateAssistantRecipeResponseRecipesItemOneIngredientsItemNameMax),
+  "quantity": zod.number().min(generateAssistantRecipeResponseRecipesItemOneIngredientsItemQuantityMin),
+  "unit": zod.string().min(1).max(generateAssistantRecipeResponseRecipesItemOneIngredientsItemUnitMax)
 })),
-  "instructions": zod.array(zod.string().min(1).max(generateAssistantRecipeResponseOneInstructionsItemMax)),
-  "minutes": zod.number().int().min(1).max(generateAssistantRecipeResponseOneMinutesMax),
-  "dietaryTags": zod.array(zod.string().max(generateAssistantRecipeResponseOneDietaryTagsItemMax)),
-  "caloriesPerServing": zod.number().min(generateAssistantRecipeResponseOneCaloriesPerServingMin).nullish(),
-  "proteinGramsPerServing": zod.number().min(generateAssistantRecipeResponseOneProteinGramsPerServingMin).nullish(),
-  "fiberGramsPerServing": zod.number().min(generateAssistantRecipeResponseOneFiberGramsPerServingMin).nullish()
+  "instructions": zod.array(zod.string().min(1).max(generateAssistantRecipeResponseRecipesItemOneInstructionsItemMax)),
+  "minutes": zod.number().int().min(1).max(generateAssistantRecipeResponseRecipesItemOneMinutesMax),
+  "dietaryTags": zod.array(zod.string().max(generateAssistantRecipeResponseRecipesItemOneDietaryTagsItemMax)),
+  "caloriesPerServing": zod.number().min(generateAssistantRecipeResponseRecipesItemOneCaloriesPerServingMin).nullish(),
+  "proteinGramsPerServing": zod.number().min(generateAssistantRecipeResponseRecipesItemOneProteinGramsPerServingMin).nullish(),
+  "fiberGramsPerServing": zod.number().min(generateAssistantRecipeResponseRecipesItemOneFiberGramsPerServingMin).nullish()
+})).min(generateAssistantRecipeResponseRecipesMin).max(generateAssistantRecipeResponseRecipesMax)
 })
 
 

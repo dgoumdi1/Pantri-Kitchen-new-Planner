@@ -545,7 +545,7 @@ router.post("/assistant/scan", sharedFreeTierLimit, scanLimit, async (req, res):
 
   const prompt =
     mode === "receipt"
-      ? "Read this grocery receipt. Extract only food products that are legible. Do not add prices or non-food items. Set conservative quantities and storage locations. Set confidence from 0 to 1 and explain uncertainty in notes. Do not guess unreadable products."
+      ? "Read this grocery receipt for food the user has bought and plans to add to their kitchen inventory. Extract only legible food products; omit prices and non-food items. Use the receipt quantity when clear, otherwise use a conservative count of 1 package and explain any uncertainty in notes. Suggest Pantry, Fridge, or Freezer storage based on the food type, but do not claim the suggestion guarantees food safety. Set confidence from 0 to 1. Do not guess unreadable products."
       : "Identify visible foods in this kitchen photo that could be added to a home inventory. Do not guess hidden items, quantities, or expiration dates. Use conservative quantities, storage locations, confidence from 0 to 1, and explain uncertainty in notes.";
 
   try {

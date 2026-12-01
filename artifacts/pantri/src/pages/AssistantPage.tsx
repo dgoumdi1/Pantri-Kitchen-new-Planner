@@ -197,7 +197,9 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
     try {
       for (const item of selected) {
         await onApplyAction({
-          type: scanMode === 'receipt' ? 'add_shopping' : 'add_inventory',
+          // A receipt represents groceries that were bought, so put reviewed
+          // receipt items into inventory. The shopping list remains separate.
+          type: 'add_inventory',
           name: item.name.trim(),
           quantity: Number(item.quantity) || 1,
           unit: item.unit.trim(),
@@ -408,14 +410,14 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
                   <button type="button" className={`pa-mode ${scanMode === 'receipt' ? 'active' : ''}`} aria-pressed={scanMode === 'receipt'} onClick={() => { setScanMode('receipt'); setScanDrafts([]); setScanReviewed(false); }} data-testid="button-scan-mode-receipt"><ReceiptText size={14} /> Receipt</button>
                   <button type="button" className={`pa-mode ${scanMode === 'food_photo' ? 'active' : ''}`} aria-pressed={scanMode === 'food_photo'} onClick={() => { setScanMode('food_photo'); setScanDrafts([]); setScanReviewed(false); }} data-testid="button-scan-mode-food-photo"><ImagePlus size={14} /> Food photo</button>
                 </div>
-                <p className="pa-upload-info">{scanMode === 'receipt' ? 'We’ll look for grocery items to add to your shopping list.' : 'We’ll identify food for your kitchen inventory.'} Images are sent to Google for analysis and are not retained by Pantri. Maximum file size: 5 MB.</p>
+                <p className="pa-upload-info">{scanMode === 'receipt' ? 'We’ll find food on your receipt and suggest where to store it in your inventory.' : 'We’ll identify food for your kitchen inventory.'} Images are sent to Google for analysis and are not retained by Pantri. Maximum file size: 5 MB.</p>
                  <input ref={fileInput} type="file" accept="image/*" onChange={onImageSelected} hidden data-testid="input-kitchen-image" />
                  <button type="button" className="pa-button secondary" onClick={() => fileInput.current?.click()} disabled={scanBusy || analyzeImage.isPending} data-testid="button-upload-kitchen-image">{scanBusy || analyzeImage.isPending ? <LoaderCircle size={14} /> : <ImagePlus size={14} />}{scanBusy || analyzeImage.isPending ? 'Reviewing image…' : 'Choose an image'}</button>
                 <button type="button" className="pa-button outline" style={{ marginLeft: 8 }} onClick={onManualEntry} data-testid="button-manual-inventory-entry"><Plus size={14} /> Enter manually</button>
                 {selectedFile && !scanDrafts.length && (
                   <div className="pa-selected-image" style={{ marginTop: 12, padding: 12, borderRadius: 12, background: '#f7f7ef', border: '1px solid #e7e7dc' }}>
                     <strong style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>{selectedFile.name}</strong>
-                    <span className="pa-field-hint">{consented ? `Ready to analyze for ${scanMode === 'receipt' ? 'the shopping list' : 'kitchen inventory'}.` : 'Consent is required before this image leaves this device.'}</span>
+                    <span className="pa-field-hint">{consented ? 'Ready to analyze for kitchen inventory.' : 'Consent is required before this image leaves this device.'}</span>
                     <button type="button" className="pa-button" style={{ marginTop: 10 }} onClick={() => void analyzeSelectedFile(selectedFile)} disabled={scanBusy || analyzeImage.isPending || !consented} aria-describedby={!consented ? 'scan-analyze-disabled-reason' : undefined} data-testid="button-analyze-selected-image"><Sparkles size={14} />{scanBusy || analyzeImage.isPending ? 'Analyzing…' : scanError ? 'Try analysis again' : 'Analyze selected image'}</button>
                     {!consented && <p id="scan-analyze-disabled-reason" className="pa-field-hint" style={{ margin: '8px 0 0' }}>Analyze is disabled: check the data-use consent above first.</p>}
                   </div>
@@ -437,7 +439,7 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
                   </div>
                   {(item.duplicate || item.confidence < 0.72 || item.notes) && <div className="pa-candidate-note">{item.duplicate ? 'Possible duplicate: this name is already in your inventory, so it starts deselected. Confirm only if this is a separate item.' : item.confidence < 0.72 ? 'Uncertain match. Please check this item carefully.' : ''}{item.notes ? ` ${item.notes}` : ''}</div>}
                 </div>)}</div>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 12, color: '#617366', fontSize: 11, lineHeight: 1.4 }}><input type="checkbox" checked={scanReviewed} onChange={(event) => setScanReviewed(event.target.checked)} style={{ accentColor: '#397456', marginTop: 1 }} data-testid="checkbox-scan-review-confirmation" />I reviewed the selected items and want to add them to {scanMode === 'receipt' ? 'my shopping list' : 'my kitchen'}.</label>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 12, color: '#617366', fontSize: 11, lineHeight: 1.4 }}><input type="checkbox" checked={scanReviewed} onChange={(event) => setScanReviewed(event.target.checked)} style={{ accentColor: '#397456', marginTop: 1 }} data-testid="checkbox-scan-review-confirmation" />I reviewed the selected items and want to add them to my kitchen inventory.</label>
                 <div className="pa-button-row"><button className="pa-button" type="button" onClick={() => void addReviewedScanItems()} disabled={scanBusy || !scanReviewed || !scanDrafts.some((item) => item.selected)} data-testid="button-confirm-scan-items">{scanBusy ? 'Adding reviewed items…' : `Add selected (${scanDrafts.filter((item) => item.selected).length})`}</button><button className="pa-button quiet" type="button" onClick={() => { setScanDrafts([]); setScanReviewed(false); }} data-testid="button-cancel-scan-review">Discard review</button></div>
               </div>}
               {scanDrafts.length === 0 && !scanBusy && !analyzeImage.isPending && !scanError && <div className="pa-history-empty" style={{ marginTop: 12 }}><strong>No image to review</strong>Start with a photo, or use manual entry whenever that’s easier.</div>}

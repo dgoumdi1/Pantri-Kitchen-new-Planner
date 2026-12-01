@@ -15,6 +15,33 @@ export const recipes: Recipe[] = [
   { id: 'apple-oats', title: 'Warm apple cinnamon oats', ingredients: ['Oats', 'Apples', 'Milk', 'Cinnamon'], calories: 315, dietaryTags: ['Vegetarian', 'Halal'], instructions: ['Simmer oats with milk until creamy.', 'Fold through diced apple and cinnamon.', 'Serve warm with a splash of milk.'], foodIcon: 'oats', minutes: 12 },
 ];
 
+export const recipeCuisines: Record<string, string> = {
+  'spinach-pasta': 'Italian', 'tomato-eggs': 'Mediterranean', 'chickpea-bowl': 'Mediterranean',
+  'fried-rice': 'Chinese', 'lentil-soup': 'Mediterranean', 'avocado-toast': 'American',
+  'coconut-curry': 'Indian', 'potato-hash': 'American', 'yogurt-bowl': 'American',
+  'bean-tacos': 'Mexican', 'salmon-tray': 'Mediterranean', 'apple-oats': 'American',
+};
+
+const allergyIngredientPatterns: Record<string, RegExp> = {
+  Peanuts: /peanut/i,
+  'Tree nuts': /almond|walnut|pecan|cashew|pistachio|hazelnut/i,
+  Milk: /milk|yogurt|parmesan|cheese|butter|cream/i,
+  Egg: /egg/i,
+  Fish: /salmon|tuna|cod|fish/i,
+  Shellfish: /shrimp|prawn|crab|lobster|shellfish/i,
+  Soy: /soy|tofu|edamame/i,
+  Wheat: /pasta|bread|tortilla|flour|couscous/i,
+  Sesame: /sesame|tahini/i,
+};
+
+export function recipeHasAllergy(recipe: Recipe, allergies: string[]) {
+  const ingredients = recipe.ingredients.join(' ').replace(/coconut milk/gi, '');
+  return allergies.some((allergy) => {
+    const pattern = allergyIngredientPatterns[allergy];
+    return pattern?.test(ingredients) ?? false;
+  });
+}
+
 export function normalizeIngredient(value: string) {
   return value.toLowerCase().trim().replace(/s$/, '').replace(/[^a-z0-9 ]/g, '');
 }

@@ -7,7 +7,7 @@ import { Apple, Archive, CalendarDays, Check, ChefHat, CircleAlert, Clock3, Egg,
 import { Navigation } from './components/Navigation';
 import { FoodItemDialog } from './components/FoodItemDialog';
 import { AssistantPage } from './pages/AssistantPage';
-import { recipes, matchesInventory } from './data/recipes';
+import { recipes, matchesInventory, recipeCuisines, recipeHasAllergy } from './data/recipes';
 import { readLegacyData } from './lib/storage';
 import type { AppData, FoodItem, Preferences, Recipe, ShoppingItem } from './lib/types';
 import {
@@ -217,22 +217,22 @@ function PantriApp() {
     setToast(message);
     window.setTimeout(() => setToast(''), 2400);
   };
-  const saveFood = (food: Omit<FoodItem, 'id'>) => {
+  const saveFood = async (food: Omit<FoodItem, 'id'>) => {
     const inventory = editingFood
       ? data.inventory.map((item) => item.id === editingFood.id ? { ...food, id: item.id } : item)
       : [{ ...food, id: createId() }, ...data.inventory];
-    updateData({ ...data, inventory });
+    await persistData({ ...data, inventory });
     setShowFoodDialog(false);
     setEditingFood(undefined);
     notify(editingFood ? 'Your kitchen is updated.' : 'Added to your kitchen.');
   };
-  const saveFoods = (foods: Omit<FoodItem, 'id'>[]) => {
+  const saveFoods = async (foods: Omit<FoodItem, 'id'>[]) => {
     if (!foods.length) return;
     const inventory = [
       ...foods.map((food) => ({ ...food, id: createId() })),
       ...data.inventory,
     ];
-    updateData({ ...data, inventory });
+    await persistData({ ...data, inventory });
     setShowFoodDialog(false);
     setEditingFood(undefined);
     notify(`${foods.length} ${foods.length === 1 ? 'item' : 'items'} added to your kitchen.`);
@@ -460,14 +460,26 @@ function RecipesPage({ data, onPreferences, onAddShopping, notify }: { data: App
     return { recipe, present, missing };
   }).filter(({ recipe, missing }) => {
     const dietaryOkay = data.preferences.dietaryFilters.every((filter) => recipe.dietaryTags.includes(filter));
+    const selectedCuisines = data.preferences.cuisinePreferences.filter((cuisine) => cuisine !== 'Worldwide');
+    const cuisineOkay = selectedCuisines.length === 0 || selectedCuisines.includes(recipeCuisines[recipe.id] ?? 'Other');
+    const allergyOkay = !recipeHasAllergy(recipe, data.preferences.allergyFilters);
     const searchOkay = `${recipe.title} ${recipe.ingredients.join(' ')}`.toLowerCase().includes(query.toLowerCase());
-    return dietaryOkay && searchOkay && (!onlyMatches || missing.length === 0);
-  }).sort((a, b) => a.missing.length - b.missing.length), [data.inventory, data.preferences.dietaryFilters, query, onlyMatches]);
+    return dietaryOkay && cuisineOkay && allergyOkay && searchOkay && (!onlyMatches || missing.length === 0);
+  }).sort((a, b) => a.missing.length - b.missing.length), [data.inventory, data.preferences.dietaryFilters, data.preferences.cuisinePreferences, data.preferences.allergyFilters, query, onlyMatches]);
   const toggleFilter = (choice: string) => {
     const dietaryFilters = data.preferences.dietaryFilters.includes(choice)
       ? data.preferences.dietaryFilters.filter((item) => item !== choice)
       : [...data.preferences.dietaryFilters, choice];
     onPreferences({ ...data.preferences, dietaryFilters });
+  };
+  const toggleCuisine = (choice: Preferences['cuisinePreferences'][number]) => {
+    const current = data.preferences.cuisinePreferences;
+    const cuisinePreferences: Preferences['cuisinePreferences'] = choice === 'Worldwide'
+      ? ['Worldwide']
+      : current.filter((item) => item !== 'Worldwide').includes(choice)
+        ? current.filter((item) => item !== choice && item !== 'Worldwide')
+        : [...current.filter((item) => item !== 'Worldwide'), choice];
+    onPreferences({ ...data.preferences, cuisinePreferences: cuisinePreferences.length ? cuisinePreferences : ['Worldwide'] });
   };
   const addMissing = (recipe: Recipe, missing: string[]) => {
     missing.forEach((name) => onAddShopping({ name, checked: false, sourceRecipe: recipe.title }));
@@ -486,6 +498,16 @@ function RecipesPage({ data, onPreferences, onAddShopping, notify }: { data: App
           {data.preferences.dietaryFilters.length > 0 && <button className="filter-pill" onClick={() => onPreferences({ ...data.preferences, dietaryFilters: [] })} data-testid="button-clear-filters">Clear filters</button>}
           <button className={`filter-pill ${onlyMatches ? 'active' : ''}`} aria-pressed={onlyMatches} onClick={() => setOnlyMatches(!onlyMatches)} data-testid="filter-have-all">Have it all</button>
         </div>
+        <div style={{ marginTop: 12 }}>
+          <div className="eyebrow" style={{ marginBottom: 7 }}>Cuisine</div>
+          <div className="filter-row" role="group" aria-label="Cuisine preferences">
+            {cuisineChoices.map((choice) => <button key={choice} className={`filter-pill ${data.preferences.cuisinePreferences.includes(choice) ? 'active' : ''}`} aria-pressed={data.preferences.cuisinePreferences.includes(choice)} onClick={() => toggleCuisine(choice)}>{choice}</button>)}
+          </div>
+        </div>
+        {(data.preferences.allergyFilters.length > 0 || data.preferences.dietaryFilters.length > 0) && <p className="field-hint" style={{ margin: '10px 0 0' }}>Filtered for {[
+          ...data.preferences.dietaryFilters,
+          ...data.preferences.allergyFilters.map((allergy) => `no ${allergy.toLowerCase()}`),
+        ].join(' · ')}. Change these in Settings.</p>}
       </div>
       <div className="section-heading"><h2>{filteredRecipes.length} thoughtful ideas</h2><span style={{ color: '#87948a', fontSize: 12 }}>Ranked by ingredients on hand</span></div>
       {filteredRecipes.length ? <div className="recipe-grid">{filteredRecipes.map(({ recipe, present, missing }) => <RecipeCard key={recipe.id} recipe={recipe} present={present} missing={missing} onOpen={() => setSelectedRecipe(recipe)} onAdd={() => addMissing(recipe, missing)} />)}</div> : <div className="panel empty-state"><strong>No recipes in this little corner.</strong>Try another search or clear a dietary filter.</div>}
@@ -503,7 +525,7 @@ function RecipeCard({ recipe, present, missing, onOpen, onAdd }: { recipe: Recip
         <div className="recipe-body">
           <h3 className="recipe-title">{recipe.title}</h3>
           <div className="recipe-meta"><span><Clock3 size={12} style={{ display: 'inline' }} /> {recipe.minutes} min</span><span>{recipe.calories} cal</span><span>{present.length}/{recipe.ingredients.length} on hand</span></div>
-          <div className="tag-row">{recipe.dietaryTags.slice(0, 3).map((tag) => <span className="tag" key={tag}>{tag}</span>)}</div>
+          <div className="tag-row"><span className="tag">{recipeCuisines[recipe.id] ?? 'Other'}</span>{recipe.dietaryTags.slice(0, 2).map((tag) => <span className="tag" key={tag}>{tag}</span>)}</div>
         </div>
       </button>
       {missing.length > 0 && <div style={{ padding: '0 15px 15px' }}><button className="button button-quiet button-small" onClick={onAdd} data-testid={`button-add-missing-${recipe.id}`}><Plus size={14} /> Add Missing Items to Shopping List</button></div>}

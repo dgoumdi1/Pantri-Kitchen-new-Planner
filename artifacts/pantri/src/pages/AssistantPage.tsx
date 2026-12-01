@@ -120,6 +120,8 @@ export function AssistantPage({ data, onApplyAction, onSaveRecipe, onManualEntry
       `Keep preparation and cooking time to about ${timeLimit} minutes.`,
       `Use these ingredients when suitable: ${data.inventory.map((item) => `${item.quantity} ${item.unit} ${item.name}`).join(', ') || 'no inventory is currently recorded'}.`,
       `Respect these dietary preferences: ${data.preferences.dietaryFilters.join(', ') || 'none specified'}.`,
+      `Prefer these cuisines: ${data.preferences.cuisinePreferences.filter((cuisine) => cuisine !== 'Worldwide').join(', ') || 'any cuisine'}.`,
+      `Avoid these allergens completely: ${data.preferences.allergyFilters.join(', ') || 'none specified'}.`,
       `Measurement preference: ${data.preferences.units}.`,
     ].join(' ');
     if (!consented || !recipePrompt.trim()) return;

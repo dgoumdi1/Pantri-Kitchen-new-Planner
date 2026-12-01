@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Pause, Play, Square, X } from 'lucide-react';
-import { useInterpretVoiceIngredientAudio, useInterpretVoiceIngredients, type VoiceIngredientSuggestion } from '@workspace/api-client-react';
+import { Camera, Mic, Pause, PenLine, Play, ReceiptText, Square, X } from 'lucide-react';
+import { useAnalyzeKitchenImage, useInterpretVoiceIngredientAudio, useInterpretVoiceIngredients, type KitchenImageAnalysis, type VoiceIngredientSuggestion } from '@workspace/api-client-react';
 import type { FoodCategory, FoodItem, Location } from '../lib/types';
 
-type Props = { item?: FoodItem; onClose: () => void; onSave: (item: Omit<FoodItem, 'id'>) => void; onSaveMany?: (items: Omit<FoodItem, 'id'>[]) => void };
+type Props = { item?: FoodItem; onClose: () => void; onSave: (item: Omit<FoodItem, 'id'>) => void; onSaveMany?: (items: Omit<FoodItem, 'id'>[]) => void | Promise<void> };
 type Values = { name: string; quantity: string; unit: string; location: Location; expirationDate: string };
+type ReceiptDraft = KitchenImageAnalysis['items'][number];
 type SpeechRecognitionEventLike = Event & { results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> };
 type SpeechRecognitionLike = {
   continuous: boolean;
@@ -37,6 +38,15 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
     expirationDate: item?.expirationDate ?? '',
   });
   const [error, setError] = useState('');
+  const [addMode, setAddMode] = useState<'choose' | 'voice' | 'manual' | 'receipt'>(item ? 'manual' : 'choose');
+  const [receiptConsent, setReceiptConsent] = useState(false);
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [receiptDrafts, setReceiptDrafts] = useState<ReceiptDraft[]>([]);
+  const [receiptError, setReceiptError] = useState('');
+  const [receiptSaving, setReceiptSaving] = useState(false);
+  const receiptFileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const [liveSpeechSupported] = useState(() => Boolean(window.SpeechRecognition || window.webkitSpeechRecognition));
   const [voiceSupported] = useState(() => Boolean(
     window.SpeechRecognition ||
     window.webkitSpeechRecognition ||
@@ -63,6 +73,7 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
   const discardedRecordersRef = useRef(new WeakSet<MediaRecorder>());
   const interpretVoice = useInterpretVoiceIngredients();
   const interpretVoiceAudio = useInterpretVoiceIngredientAudio();
+  const analyzeReceipt = useAnalyzeKitchenImage();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') closeAndStop(); };
@@ -75,6 +86,15 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
       if (audioUrl) URL.revokeObjectURL(audioUrl);
     };
   }, [onClose, audioUrl]);
+
+  useEffect(() => {
+    if (voiceStatus !== 'listening' || recorderRef.current?.state !== 'recording') return;
+    const timer = window.setInterval(() => {
+      const startedAt = recordingStartedAtRef.current;
+      if (startedAt !== null) setRecordingDurationSeconds(Math.floor((performance.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [voiceStatus]);
 
   const stopRecognition = (updateStatus = true, discardRecording = false) => {
     if (recognitionRef.current) {
@@ -154,7 +174,11 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
         setVoiceStatus('idle');
         streamRef.current?.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
-        return;
+        // A failed MediaRecorder setup must not prevent SpeechRecognition from
+        // starting. Some browsers expose speech recognition but deny or omit
+        // MediaRecorder microphone capture.
+        if (!liveSpeechSupported) return;
+        setVoiceError('Audio recording could not start. Trying live browser transcription…');
       }
     }
 
@@ -195,6 +219,7 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
       recognitionRef.current = recognition;
       try {
         recognition.start();
+        if (!recorderRef.current) setVoiceError('');
         if (!recorderRef.current) setVoiceStatus('listening');
       } catch {
         recognitionRef.current = null;
@@ -219,6 +244,60 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
     if (!values.name.trim()) { setError('Please add a food name.'); return; }
     if (!values.quantity || Number(values.quantity) <= 0) { setError('Quantity must be greater than zero.'); return; }
     onSave({ name: values.name.trim(), quantity: Number(values.quantity), unit: values.unit, location: values.location, expirationDate: values.expirationDate });
+  };
+
+  const chooseReceipt = (camera: boolean) => {
+    setAddMode('receipt');
+    setReceiptError('');
+    setReceiptFile(null);
+    setReceiptDrafts([]);
+    (camera ? cameraInput : receiptFileInput).current?.click();
+  };
+  const analyzeSelectedReceipt = () => {
+    if (!receiptFile || !receiptConsent || analyzeReceipt.isPending) return;
+    setReceiptError('');
+    const reader = new FileReader();
+    reader.onerror = () => setReceiptError('The receipt image could not be read. Try another image.');
+    reader.onload = () => {
+      const imageBase64 = String(reader.result).split(',')[1] ?? '';
+      if (!imageBase64) { setReceiptError('The receipt image could not be read. Try another image.'); return; }
+      analyzeReceipt.mutate({ data: { imageBase64, mimeType: receiptFile.type as 'image/jpeg' | 'image/png' | 'image/webp', mode: 'receipt' } }, {
+        onSuccess: (analysis) => {
+          setReceiptDrafts(analysis.items);
+          if (!analysis.items.length) setReceiptError('No food items could be read. Try a clearer photo or enter items manually.');
+        },
+        onError: (cause) => setReceiptError(cause instanceof Error ? cause.message : 'The receipt could not be analyzed. Try again or enter items manually.'),
+      });
+    };
+    reader.readAsDataURL(receiptFile);
+  };
+  const saveReceiptItems = async () => {
+    if (!onSaveMany || !receiptDrafts.length || receiptSaving) return;
+    setReceiptSaving(true);
+    setReceiptError('');
+    try {
+      await onSaveMany(receiptDrafts.map((draft) => ({ name: draft.name.trim(), quantity: Number(draft.quantity) || 1, unit: draft.unit.trim() || 'package', location: draft.location as Location, expirationDate: '' })));
+    } catch (cause) {
+      setReceiptError(cause instanceof Error ? `Could not save inventory: ${cause.message}` : 'Could not save these items. Please retry.');
+    } finally {
+      setReceiptSaving(false);
+    }
+  };
+  const saveVoiceSuggestions = async () => {
+    if (!onSaveMany || !confirmed || !suggestions.length || voiceSaving) return;
+    setVoiceSaving(true);
+    setVoiceError('');
+    try {
+      await onSaveMany(suggestions.map((suggestion) => ({
+        name: suggestion.name.trim(), quantity: suggestion.quantity ?? 0, unit: suggestion.unit?.trim() ?? '',
+        location: suggestion.location, expirationDate: '', category: suggestion.category,
+      })));
+      setConfirmed(false);
+    } catch (cause) {
+      setVoiceError(cause instanceof Error ? `Could not save inventory: ${cause.message}` : 'Could not save these items. Please retry.');
+    } finally {
+      setVoiceSaving(false);
+    }
   };
 
   const interpretTranscript = async () => {
@@ -281,8 +360,31 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
           </div>
           <button className="icon-button" aria-label="Close" onClick={closeAndStop} data-testid="button-close-food-dialog"><X size={19} /></button>
         </div>
-        {!item && (
+        {!item && addMode === 'choose' && (
+          <div style={{ display: 'grid', gap: 10 }}>
+            <p className="field-hint" style={{ margin: '0 0 4px' }}>How would you like to add food to your inventory?</p>
+            <button type="button" className="button button-outline" onClick={() => chooseReceipt(false)}><ReceiptText size={17} /> Scan a receipt</button>
+            <button type="button" className="button button-outline" onClick={() => chooseReceipt(true)}><Camera size={17} /> Take a receipt photo</button>
+            <button type="button" className="button button-outline" onClick={() => setAddMode('voice')}><Mic size={17} /> Add by voice</button>
+            <button type="button" className="button button-outline" onClick={() => setAddMode('manual')}><PenLine size={17} /> Write items manually</button>
+            {receiptError && <p className="form-error" role="alert">{receiptError}</p>}
+          </div>
+        )}
+        <input ref={receiptFileInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => {
+          const file = event.currentTarget.files?.[0] ?? null;
+          event.currentTarget.value = '';
+          setReceiptDrafts([]); setReceiptError(''); setReceiptFile(file);
+          if (file && file.size > 5 * 1024 * 1024) { setReceiptFile(null); setReceiptError('Choose a receipt image no larger than 5 MB.'); }
+        }} data-testid="input-receipt-file" />
+        <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(event) => {
+          const file = event.currentTarget.files?.[0] ?? null;
+          event.currentTarget.value = '';
+          setReceiptDrafts([]); setReceiptError(''); setReceiptFile(file);
+          if (file && file.size > 5 * 1024 * 1024) { setReceiptFile(null); setReceiptError('Choose a receipt image no larger than 5 MB.'); }
+        }} data-testid="input-receipt-camera" />
+        {!item && addMode === 'voice' && (
           <div style={{ marginBottom: 16, padding: 14, border: '1px solid #e5e2d6', borderRadius: 14, background: '#faf9f3' }}>
+            <button type="button" className="button button-quiet button-small" onClick={() => { stopRecognition(false, true); setAddMode('choose'); }}>← Back to options</button>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <button type="button" className="button button-outline" onClick={voiceStatus === 'listening' ? () => stopRecognition(true) : startRecognition} disabled={!voiceSupported || voiceStatus === 'requesting'} aria-label={voiceStatus === 'listening' ? 'Stop voice input' : 'Add by voice'} data-testid="button-add-by-voice">
                 {voiceStatus === 'listening' ? <Square size={15} /> : <Mic size={15} />}
@@ -290,7 +392,7 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
               </button>
               {voiceStatus === 'requesting' && <span className="field-hint" role="status">Requesting microphone access…</span>}
               {voiceStatus === 'listening' && <button type="button" className="button button-outline" onClick={() => { stopRecognition(false, true); setVoiceStatus('idle'); setTranscript(''); transcriptRef.current = ''; setAudioRecording(null); if (audioUrl) URL.revokeObjectURL(audioUrl); setAudioUrl(''); setSuggestions([]); setVoiceError('Voice input canceled. No items were added.'); }} data-testid="button-cancel-voice">Cancel</button>}
-              {voiceStatus === 'listening' && <span className="form-error" role="status">{recorderRef.current?.state === 'recording' ? 'Recording…' : 'Listening…'}</span>}
+            {voiceStatus === 'listening' && <span className="form-error" role="status">{recorderRef.current?.state === 'recording' ? `Recording ${Math.floor(recordingDurationSeconds / 60)}:${String(recordingDurationSeconds % 60).padStart(2, '0')} · ${liveSpeechSupported && recognitionRef.current ? 'recognized words appear below' : 'live speech-to-text is unavailable here'}` : liveSpeechSupported && recognitionRef.current ? 'Listening for speech; transcript will appear below.' : 'Listening…'}</span>}
               {voiceStatus === 'stopped' && !transcript.trim() && <span className="field-hint" role="status">Stopped listening. If no transcript appears, the browser recognition provider may be unavailable.</span>}
             </div>
             {!voiceSupported && <p className="form-error" role="alert">Speech recognition is not supported in this browser. You can enter ingredients manually below.</p>}
@@ -326,8 +428,9 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
               <p className="field-hint">This audio will be sent to Pantri AI only if you choose the button below.</p>
               <button type="button" className="button button-primary button-small" onClick={interpretRecording} disabled={interpretVoiceAudio.isPending || audioRecording.size === 0} data-testid="button-interpret-recording">{interpretVoiceAudio.isPending ? 'Interpreting recording…' : 'Interpret recording with Pantri AI'}</button>
             </div>}
-            <label htmlFor="voice-transcript" style={{ display: 'block', marginTop: 10, fontSize: 12, fontWeight: 700 }}>Editable voice transcript</label>
-            <textarea id="voice-transcript" className="pa-textarea" value={transcript} onChange={(event) => { setTranscript(event.target.value); transcriptRef.current = event.target.value; }} placeholder="Say or type ingredients, quantities, units, and storage locations…" maxLength={2000} data-testid="input-voice-transcript" style={{ width: '100%', minHeight: 78, marginTop: 6 }} />
+            <label htmlFor="voice-transcript" style={{ display: 'block', marginTop: 10, fontSize: 12, fontWeight: 700 }}>Live transcript · edit anything that was misheard</label>
+            <textarea id="voice-transcript" className="pa-textarea" value={transcript} onChange={(event) => { setTranscript(event.target.value); transcriptRef.current = event.target.value; }} placeholder={voiceStatus === 'listening' ? 'Listening for your words…' : 'Your spoken or typed ingredient list will appear here…'} maxLength={2000} aria-live="polite" data-testid="input-voice-transcript" style={{ width: '100%', minHeight: 100, marginTop: 6 }} />
+            {voiceStatus === 'stopped' && audioRecording && !transcript.trim() && <p className="field-hint" role="status">The browser did not provide live speech-to-text. Your audio recording is ready; choose “Interpret recording with Pantri AI” to turn it into editable item suggestions.</p>}
             {transcript.trim() && <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
               <button type="button" className="button button-primary button-small" onClick={() => void interpretTranscript()} disabled={interpretVoice.isPending} data-testid="button-interpret-voice">{interpretVoice.isPending ? 'Interpreting…' : 'Interpret with Pantri AI'}</button>
               <button type="button" className="button button-outline button-small" onClick={localFallback} data-testid="button-local-voice-fallback">Use local lookup</button>
@@ -348,25 +451,48 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
                   </div>
                 ))}
                 <label style={{ display: 'flex', gap: 8, marginTop: 12, fontSize: 12 }}><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />I reviewed these items and locations before adding them.</label>
-                <button type="button" className="button button-primary" style={{ marginTop: 12 }} disabled={voiceSaving || !confirmed || suggestions.length === 0 || suggestions.some((item) => !item.name.trim() || item.quantity == null || item.quantity <= 0 || !item.unit?.trim())} onClick={() => {
-                  if (!voiceSaving && onSaveMany && confirmed && suggestions.length > 0) {
-                    setVoiceSaving(true);
-                    onSaveMany(suggestions.map((item) => ({
-                      name: item.name.trim(),
-                      quantity: item.quantity ?? 0,
-                      unit: item.unit?.trim() ?? '',
-                      location: item.location,
-                      expirationDate: '',
-                      category: item.category,
-                    })));
-                    setConfirmed(false);
-                  }
-                }} data-testid="button-confirm-voice-items">Confirm and add</button>
+                <button type="button" className="button button-primary" style={{ marginTop: 12 }} disabled={voiceSaving || !confirmed || suggestions.length === 0 || suggestions.some((item) => !item.name.trim() || item.quantity == null || item.quantity <= 0 || !item.unit?.trim())} onClick={() => void saveVoiceSuggestions()} data-testid="button-confirm-voice-items">{voiceSaving ? 'Saving items…' : 'Confirm and add'}</button>
               </div>
             )}
           </div>
         )}
-        <form onSubmit={submit} noValidate>
+        {!item && addMode === 'receipt' && (
+          <div>
+            <button type="button" className="button button-quiet button-small" onClick={() => { setAddMode('choose'); setReceiptDrafts([]); setReceiptFile(null); setReceiptError(''); }}>← Back to options</button>
+            <p className="field-hint">Choose a clear receipt image. Food and storage suggestions will be reviewed before anything is added.</p>
+            {!receiptDrafts.length && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '10px 0' }}>
+              <button type="button" className="button button-outline" onClick={() => chooseReceipt(false)}><ReceiptText size={15} /> Choose receipt image</button>
+              <button type="button" className="button button-outline" onClick={() => chooseReceipt(true)}><Camera size={15} /> Take photo</button>
+            </div>}
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '12px 0', fontSize: 12 }}>
+              <input type="checkbox" checked={receiptConsent} onChange={(event) => setReceiptConsent(event.target.checked)} />
+              I agree to send this receipt image to Google for analysis. Pantri does not retain the image.
+            </label>
+            {receiptFile && <p className="field-hint" role="status">{receiptFile.name} · {(receiptFile.size / 1024).toFixed(0)} KB</p>}
+            {receiptFile && !receiptDrafts.length && <button type="button" className="button button-primary" onClick={analyzeSelectedReceipt} disabled={!receiptConsent || analyzeReceipt.isPending}>
+              {analyzeReceipt.isPending ? 'Reading receipt…' : 'Read receipt'}
+            </button>}
+            {receiptError && <p className="form-error" role="alert">{receiptError}</p>}
+            {receiptDrafts.length > 0 && <div style={{ marginTop: 14 }}>
+              <strong style={{ fontSize: 13 }}>Review receipt items</strong>
+              <p className="field-hint">Check quantities and storage locations. Nothing is added until you confirm.</p>
+              {receiptDrafts.map((draft, index) => <div key={`${draft.name}-${index}`} style={{ display: 'grid', gridTemplateColumns: '1.4fr .7fr .8fr 1fr auto', gap: 7, alignItems: 'end', marginTop: 8 }}>
+                <label className="field"><span>Food</span><input value={draft.name} onChange={(event) => setReceiptDrafts((rows) => rows.map((row, i) => i === index ? { ...row, name: event.target.value } : row))} /></label>
+                <label className="field"><span>Quantity</span><input type="number" min="0.01" step="any" value={draft.quantity} onChange={(event) => setReceiptDrafts((rows) => rows.map((row, i) => i === index ? { ...row, quantity: Number(event.target.value) } : row))} /></label>
+                <label className="field"><span>Unit</span><input value={draft.unit} onChange={(event) => setReceiptDrafts((rows) => rows.map((row, i) => i === index ? { ...row, unit: event.target.value } : row))} /></label>
+                <label className="field"><span>Store in</span><select value={draft.location} onChange={(event) => setReceiptDrafts((rows) => rows.map((row, i) => i === index ? { ...row, location: event.target.value } : row))}><option>Pantry</option><option>Fridge</option><option>Freezer</option></select></label>
+                <button type="button" className="icon-button" aria-label={`Remove ${draft.name}`} onClick={() => setReceiptDrafts((rows) => rows.filter((_, i) => i !== index))}><X size={15} /></button>
+                {(draft.confidence < 0.72 || draft.notes) && <p className="field-hint" style={{ gridColumn: '1/-1', margin: 0 }}>{draft.notes || 'Please check this uncertain receipt match.'}</p>}
+              </div>)}
+              <div className="modal-actions">
+                <button type="button" className="button button-outline" onClick={() => { setReceiptDrafts([]); setReceiptFile(null); }}>Choose another image</button>
+                <button type="button" className="button button-primary" disabled={receiptSaving || !receiptDrafts.length || receiptDrafts.some((draft) => !draft.name.trim() || !draft.quantity || draft.quantity <= 0 || !draft.unit.trim())} onClick={() => void saveReceiptItems()}>{receiptSaving ? 'Saving to inventory…' : 'Add to inventory'}</button>
+              </div>
+            </div>}
+          </div>
+        )}
+        {(item || addMode === 'manual') && <form onSubmit={submit} noValidate>
+          {!item && <button type="button" className="button button-quiet button-small" onClick={() => setAddMode('choose')}>← Back to options</button>}
           <div className="form-grid">
             <div className="field full">
               <label htmlFor="food-name">Food name *</label>
@@ -398,7 +524,7 @@ export function FoodItemDialog({ item, onClose, onSave, onSaveMany }: Props) {
             <button type="button" className="button button-outline" onClick={closeAndStop} data-testid="button-cancel-food">Cancel</button>
             <button type="submit" className="button button-primary" data-testid="button-save-food">{item ? 'Save changes' : 'Add item'}</button>
           </div>
-        </form>
+        </form>}
       </section>
     </div>
   );
